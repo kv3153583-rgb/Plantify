@@ -10,6 +10,7 @@ import {
   Check,
   Leaf,
   X,
+  ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -25,6 +26,7 @@ export const Header: React.FC = () => {
     toggleTheme,
     cartCount,
     user,
+    isAdmin,
     openAuthModal,
     notifications,
     unreadCount,
@@ -130,6 +132,18 @@ export const Header: React.FC = () => {
                 >
                   My Plants
                 </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('admin')}
+                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 hover:text-[#174E38] dark:hover:text-white transition-colors ${
+                      route === 'admin' ? 'text-[#174E38] dark:text-white font-semibold underline underline-offset-4' : ''
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Admin
+                  </button>
+                )}
               </nav>
 
               {!isInstalled && isInstallable && (

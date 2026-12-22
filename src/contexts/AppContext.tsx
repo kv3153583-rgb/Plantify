@@ -22,6 +22,7 @@ import {
   where,
   limit,
   orderBy,
+  onSnapshot,
   serverTimestamp,
   Timestamp,
 } from 'firebase/firestore';
@@ -35,9 +36,11 @@ import {
 } from '../lib/firebase';
 import {
   Address,
+  AdminCatalogItem,
   AppNotification,
   CarePlant,
   CartEntry,
+  CatalogProductOverride,
   CategoryId,
   GrowthLog,
   Order,
@@ -118,6 +121,9 @@ interface AppContextValue {
   user: User | null;
   authReady: boolean;
   isEmailVerified: boolean;
+  isAdmin: boolean;
+  adminStatusChecked: boolean;
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
   authModalOpen: boolean;
   openAuthModal: (tab?: 'login' | 'register' | 'reset') => void;
   closeAuthModal: () => void;
@@ -133,6 +139,12 @@ interface AppContextValue {
 
   // Catalog & History
   products: Product[];
+  allCatalogItems: AdminCatalogItem[];
+  catalogLoaded: boolean;
+  adminSaveProduct: (item: Partial<Product> & { id: string; name: string; category: CategoryId; subCategory: string; price: number; originalPrice: number; stockCount: number; inStock: boolean; description: string }, isCustom?: boolean) => Promise<void>;
+  adminDeleteProduct: (productId: string) => Promise<void>;
+  adminRestoreProduct: (productId: string) => Promise<void>;
+  adminResetProduct: (productId: string) => Promise<void>;
   recentlyViewedIds: string[];
   recentSearches: string[];
   addRecentSearch: (q: string) => void;
@@ -206,6 +218,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminStatusChecked, setAdminStatusChecked] = useState(false);
+  const [catalogOverrides, setCatalogOverrides] = useState<Record<string, CatalogProductOverride>>({});
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<'login' | 'register' | 'reset'>('login');
 
@@ -311,6 +327,151 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     testConnection();
   }, []);
 
+  // Real-time public catalog subscription (merges admin updates immediately across desktop & mobile)
+  useEffect(() => {
+    const q = query(collection(db, 'catalogProducts'), limit(200));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const next: Record<string, CatalogProductOverride> = {};
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          next[d.id] = {
+            id: d.id,
+            name: String(data.name || ''),
+            brand: typeof data.brand === 'string' ? data.brand : undefined,
+            category: data.category,
+            subCategory: String(data.subCategory || 'General'),
+            price: Number(data.price) || 0,
+            originalPrice: Number(data.originalPrice) || Number(data.price) || 0,
+            inStock: Boolean(data.inStock),
+            stockCount: Number(data.stockCount) || 0,
+            description: String(data.description || ''),
+            imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : undefined,
+            visualKey: typeof data.visualKey === 'string' ? data.visualKey : undefined,
+            isLivePlant: Boolean(data.isLivePlant),
+            isCustom: Boolean(data.isCustom),
+            isDeleted: Boolean(data.isDeleted),
+            deliveryDays: Number(data.deliveryDays) || 4,
+            rating: Number(data.rating) || 4.6,
+            reviewCount: Number(data.reviewCount) || 0,
+            tags: Array.isArray(data.tags) ? data.tags : undefined,
+            sections: Array.isArray(data.sections) ? data.sections : undefined,
+            plantInfo: data.plantInfo && typeof data.plantInfo === 'object' ? data.plantInfo : undefined,
+            updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+            updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,
+          };
+        });
+        setCatalogOverrides(next);
+        setCatalogLoaded(true);
+      },
+      (err) => {
+        console.warn('Catalog live sync warning (seed catalog retained):', err);
+        setCatalogLoaded(true);
+      }
+    );
+    return unsub;
+  }, []);
+
+  const allCatalogItems = useMemo<AdminCatalogItem[]>(() => {
+    const seedIds = new Set(PRODUCTS.map((p) => p.id));
+    const mergedSeeds: AdminCatalogItem[] = PRODUCTS.map((seed) => {
+      const ov = catalogOverrides[seed.id];
+      if (!ov) return { ...seed, isCustom: false, isModified: false, isDeleted: false };
+      return {
+        ...seed,
+        name: ov.name || seed.name,
+        brand: ov.brand ?? seed.brand,
+        category: ov.category || seed.category,
+        subCategory: ov.subCategory || seed.subCategory,
+        price: ov.price,
+        originalPrice: ov.originalPrice,
+        inStock: ov.inStock,
+        stockCount: ov.stockCount,
+        description: ov.description || seed.description,
+        imageUrl: ov.imageUrl !== undefined ? (ov.imageUrl || undefined) : seed.imageUrl,
+        visualKey: ov.visualKey || seed.visualKey,
+        isLivePlant: ov.isLivePlant !== undefined ? ov.isLivePlant : seed.isLivePlant,
+        deliveryDays: ov.deliveryDays ?? seed.deliveryDays,
+        tags: ov.tags ?? seed.tags,
+        sections: ov.sections ?? seed.sections,
+        plantInfo: ov.plantInfo ?? seed.plantInfo,
+        isCustom: false,
+        isModified: true,
+        isDeleted: Boolean(ov.isDeleted),
+      };
+    });
+
+    const customItems: AdminCatalogItem[] = Object.values(catalogOverrides)
+      .filter((ov) => !seedIds.has(ov.id))
+      .map((ov) => ({
+        id: ov.id,
+        name: ov.name,
+        brand: ov.brand || 'Plantify Nursery',
+        category: ov.category,
+        subCategory: ov.subCategory || 'General',
+        price: ov.price,
+        originalPrice: ov.originalPrice,
+        rating: ov.rating ?? 4.7,
+        reviewCount: ov.reviewCount ?? 0,
+        inStock: ov.inStock,
+        stockCount: ov.stockCount,
+        description: ov.description,
+        specs: { Category: ov.subCategory || ov.category, Brand: ov.brand || 'Plantify Nursery' },
+        tags: ov.tags || [ov.category, ov.subCategory.toLowerCase()],
+        imageUrl: ov.imageUrl || undefined,
+        visualKey: ov.visualKey || (ov.category === 'plants' ? 'monstera' : ov.category === 'seeds' ? 'seeds' : ov.category === 'pots' ? 'ceramic-pots' : ov.category === 'fertilizers' ? 'fertilizer' : ov.category === 'medicines' ? 'medicine' : 'tools'),
+        isLivePlant: ov.isLivePlant ?? ov.category === 'plants',
+        plantInfo: ov.plantInfo,
+        badges: ['New Arrival'],
+        sections: ov.sections || ['recommended', 'new-arrivals'],
+        deliveryDays: ov.deliveryDays || 4,
+        isCustom: true,
+        isModified: false,
+        isDeleted: Boolean(ov.isDeleted),
+      }));
+
+    return [...customItems, ...mergedSeeds];
+  }, [catalogOverrides]);
+
+  const products = useMemo<Product[]>(
+    () => allCatalogItems.filter((item) => !item.isDeleted),
+    [allCatalogItems]
+  );
+
+  const getIdToken = useCallback(async (forceRefresh = false): Promise<string | null> => {
+    if (!auth.currentUser) return null;
+    try {
+      return await auth.currentUser.getIdToken(forceRefresh);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const verifyAdminWithServer = useCallback(async (fbUser: User | null) => {
+    if (!fbUser) {
+      setIsAdmin(false);
+      setAdminStatusChecked(true);
+      return;
+    }
+    try {
+      const token = await fbUser.getIdToken();
+      const resp = await fetch('/api/admin/status', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resp.ok) {
+        setIsAdmin(false);
+      } else {
+        const data = await resp.json();
+        setIsAdmin(Boolean(data.isAdmin));
+      }
+    } catch {
+      setIsAdmin(false);
+    } finally {
+      setAdminStatusChecked(true);
+    }
+  }, []);
+
   // Persist local fallbacks
   useEffect(() => writeLocal(STORAGE_KEYS.cart, cart), [cart]);
   useEffect(() => writeLocal(STORAGE_KEYS.wishlist, wishlist), [wishlist]);
@@ -328,6 +489,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setUser(fbUser);
       setAuthReady(true);
+      setAdminStatusChecked(false);
+      await verifyAdminWithServer(fbUser);
 
       if (!fbUser) return;
 
@@ -472,7 +635,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
     return unsub;
-  }, []);
+  }, [verifyAdminWithServer]);
 
   const canCloudWrite = useCallback(() => Boolean(auth.currentUser && auth.currentUser.emailVerified), []);
 
@@ -583,12 +746,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!auth.currentUser) return;
     await auth.currentUser.reload();
     setUser(auth.currentUser);
+    await verifyAdminWithServer(auth.currentUser);
     if (auth.currentUser.emailVerified) {
       showToast('Email verified! Cloud sync is now active.');
     } else {
       showToast('Email is not verified yet. Please check your inbox.', 'info');
     }
-  }, [showToast]);
+  }, [showToast, verifyAdminWithServer]);
 
   const logout = useCallback(async () => {
     await signOut(auth);
@@ -625,27 +789,194 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearRecentSearches = useCallback(() => setRecentSearches([]), []);
 
-  // Cart calculations
+  // Admin Catalog Mutations (verified by server /api/admin/validate-product + enforced by Firestore rules)
+  const adminSaveProduct = useCallback(
+    async (
+      item: Partial<Product> & {
+        id: string;
+        name: string;
+        category: CategoryId;
+        subCategory: string;
+        price: number;
+        originalPrice: number;
+        stockCount: number;
+        inStock: boolean;
+        description: string;
+      },
+      isCustom = false
+    ) => {
+      if (!auth.currentUser || !isAdmin) {
+        throw new Error('Administrator authentication is required.');
+      }
+      const token = await auth.currentUser.getIdToken(true);
+      const safeId = sanitizeId(item.id);
+      const valResp = await fetch('/api/admin/validate-product', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'save',
+          ...item,
+          id: safeId,
+          imageUrl: item.imageUrl ?? '',
+        }),
+      });
+      const valData = await valResp.json();
+      if (!valResp.ok) {
+        throw new Error(valData.error || 'Server rejected product update.');
+      }
+
+      const clean = valData.sanitized as Record<string, unknown>;
+      const seedExists = PRODUCTS.some((p) => p.id === safeId);
+      const payload: Record<string, unknown> = {
+        id: safeId,
+        name: clean.name,
+        brand: clean.brand,
+        category: clean.category,
+        subCategory: clean.subCategory,
+        price: clean.price,
+        originalPrice: clean.originalPrice,
+        inStock: clean.inStock,
+        stockCount: clean.stockCount,
+        description: clean.description,
+        imageUrl: typeof clean.imageUrl === 'string' ? clean.imageUrl : '',
+        visualKey: clean.visualKey,
+        isLivePlant: Boolean(clean.isLivePlant),
+        isCustom: isCustom || !seedExists,
+        isDeleted: false,
+        deliveryDays: Number(clean.deliveryDays) || 4,
+        rating: Number(item.rating) || 4.7,
+        reviewCount: Math.max(0, Math.round(Number(item.reviewCount) || 0)),
+        tags: Array.isArray(clean.tags) ? clean.tags : [],
+        sections: Array.isArray(clean.sections) ? clean.sections : ['recommended'],
+        updatedBy: auth.currentUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (clean.plantInfo && typeof clean.plantInfo === 'object') {
+        payload.plantInfo = clean.plantInfo;
+      }
+
+      try {
+        await setDoc(doc(db, 'catalogProducts', safeId), payload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `catalogProducts/${safeId}`);
+      }
+      showToast(`${clean.name} saved to marketplace.`);
+    },
+    [isAdmin, showToast]
+  );
+
+  const adminDeleteProduct = useCallback(
+    async (productId: string) => {
+      if (!auth.currentUser || !isAdmin) {
+        throw new Error('Administrator authentication is required.');
+      }
+      const token = await auth.currentUser.getIdToken(true);
+      const safeId = sanitizeId(productId);
+      const valResp = await fetch('/api/admin/validate-product', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'delete', id: safeId }),
+      });
+      const valData = await valResp.json();
+      if (!valResp.ok) {
+        throw new Error(valData.error || 'Server rejected delete request.');
+      }
+
+      const seed = PRODUCTS.find((p) => p.id === safeId);
+      try {
+        if (!seed) {
+          await deleteDoc(doc(db, 'catalogProducts', safeId));
+        } else {
+          await setDoc(doc(db, 'catalogProducts', safeId), {
+            id: safeId,
+            name: seed.name.slice(0, 140),
+            brand: (seed.brand || 'Plantify Nursery').slice(0, 80),
+            category: seed.category,
+            subCategory: seed.subCategory.slice(0, 80),
+            price: seed.price,
+            originalPrice: seed.originalPrice,
+            inStock: false,
+            stockCount: 0,
+            description: seed.description.slice(0, 2000),
+            imageUrl: seed.imageUrl || '',
+            visualKey: seed.visualKey,
+            isLivePlant: Boolean(seed.isLivePlant),
+            isCustom: false,
+            isDeleted: true,
+            updatedBy: auth.currentUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `catalogProducts/${safeId}`);
+      }
+      showToast('Listing removed from marketplace.', 'info');
+    },
+    [isAdmin, showToast]
+  );
+
+  const adminRestoreProduct = useCallback(
+    async (productId: string) => {
+      if (!auth.currentUser || !isAdmin) {
+        throw new Error('Administrator authentication is required.');
+      }
+      const token = await auth.currentUser.getIdToken(true);
+      const safeId = sanitizeId(productId);
+      const valResp = await fetch('/api/admin/validate-product', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'reset', id: safeId }),
+      });
+      if (!valResp.ok) {
+        const valData = await valResp.json();
+        throw new Error(valData.error || 'Server rejected restore request.');
+      }
+      try {
+        await deleteDoc(doc(db, 'catalogProducts', safeId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `catalogProducts/${safeId}`);
+      }
+      showToast('Product restored to default listing.');
+    },
+    [isAdmin, showToast]
+  );
+
+  const adminResetProduct = adminRestoreProduct;
+
+  // Cart calculations (always reflects live catalog prices & stock)
   const cartCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
   const cartSubtotal = useMemo(() => {
     return cart.reduce((sum, item) => {
-      const p = PRODUCTS.find((pr) => pr.id === item.productId);
+      const p = products.find((pr) => pr.id === item.productId);
       return sum + (p ? p.price * item.quantity : 0);
     }, 0);
-  }, [cart]);
+  }, [cart, products]);
   const cartOriginalTotal = useMemo(() => {
     return cart.reduce((sum, item) => {
-      const p = PRODUCTS.find((pr) => pr.id === item.productId);
+      const p = products.find((pr) => pr.id === item.productId);
       return sum + (p ? p.originalPrice * item.quantity : 0);
     }, 0);
-  }, [cart]);
+  }, [cart, products]);
   const cartDeliveryFee = useMemo(() => (cartSubtotal === 0 || cartSubtotal >= 799 ? 0 : 79), [cartSubtotal]);
   const cartTotal = cartSubtotal + cartDeliveryFee;
 
   const addToCart = useCallback(
     async (productId: string, qty = 1) => {
-      const product = PRODUCTS.find((p) => p.id === productId);
+      const product = products.find((p) => p.id === productId);
       if (!product) return;
+      if (!product.inStock) {
+        showToast('This item is currently out of stock.', 'info');
+        return;
+      }
       let nextQty = qty;
       setCart((prev) => {
         const existing = prev.find((c) => c.productId === productId);
@@ -679,7 +1010,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     },
-    [canCloudWrite, showToast]
+    [products, canCloudWrite, showToast]
   );
 
   const updateCartQty = useCallback(
@@ -809,7 +1140,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const orderNumber = `PLF-${String(Math.floor(100000 + Math.random() * 900000))}`;
       const items = cart
         .map((c) => {
-          const p = PRODUCTS.find((pr) => pr.id === c.productId);
+          const p = products.find((pr) => pr.id === c.productId);
           if (!p) return null;
           return {
             productId: p.id,
@@ -900,7 +1231,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast(`Order ${orderNumber} placed!`);
       return order;
     },
-    [cart, cartSubtotal, cartOriginalTotal, cartDeliveryFee, cartTotal, canCloudWrite, clearCart, showToast]
+    [cart, products, cartSubtotal, cartOriginalTotal, cartDeliveryFee, cartTotal, canCloudWrite, clearCart, showToast]
   );
 
   const cancelOrder = useCallback(
@@ -1180,6 +1511,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     user,
     authReady,
     isEmailVerified: Boolean(user?.emailVerified),
+    isAdmin,
+    adminStatusChecked,
+    getIdToken,
     authModalOpen,
     openAuthModal,
     closeAuthModal,
@@ -1192,7 +1526,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     refreshUserAuth,
     logout,
     updateUserDisplayProfile,
-    products: PRODUCTS,
+    products,
+    allCatalogItems,
+    catalogLoaded,
+    adminSaveProduct,
+    adminDeleteProduct,
+    adminRestoreProduct,
+    adminResetProduct,
     recentlyViewedIds,
     recentSearches,
     addRecentSearch,

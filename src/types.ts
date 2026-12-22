@@ -14,7 +14,8 @@ export type RouteView =
   | 'doctor'
   | 'care'
   | 'cart'
-  | 'profile';
+  | 'profile'
+  | 'admin';
 
 export interface PlantCareInfo {
   commonName: string;
@@ -189,3 +190,50 @@ export interface UserProfile {
   defaultLocation: string;
   themePreference: 'light' | 'dark';
 }
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  imageDataUrl?: string;
+  mimeType?: string;
+  identifiedPlant?: string;
+  isUnclearImage?: boolean;
+  matchedProductIds?: string[];
+  suggestedFollowUps?: string[];
+  createdAt: string;
+  isError?: boolean;
+}
+
+export interface CatalogProductOverride {
+  id: string;
+  name: string;
+  brand?: string;
+  category: CategoryId;
+  subCategory: string;
+  price: number;
+  originalPrice: number;
+  inStock: boolean;
+  stockCount: number;
+  description: string;
+  imageUrl?: string;
+  visualKey?: string;
+  isLivePlant?: boolean;
+  isCustom?: boolean;
+  isDeleted: boolean;
+  deliveryDays?: number;
+  rating?: number;
+  reviewCount?: number;
+  tags?: string[];
+  sections?: string[];
+  plantInfo?: PlantCareInfo;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface AdminCatalogItem extends Product {
+  isCustom?: boolean;
+  isModified?: boolean;
+  isDeleted?: boolean;
+}
+

@@ -14,6 +14,7 @@ import { PlantDoctorPage } from './pages/PlantDoctorPage';
 import { CareAssistantPage } from './pages/CareAssistantPage';
 import { CartPage } from './pages/CartPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { AdminDashboardPage } from './pages/AdminDashboardPage';
 
 const Footer: React.FC = () => {
   const { navigate, setCategoryFilter } = useApp();
@@ -108,6 +109,7 @@ const PlantifyShell: React.FC = () => {
         {route === 'care' && <CareAssistantPage />}
         {route === 'cart' && <CartPage />}
         {route === 'profile' && <ProfilePage />}
+        {route === 'admin' && <AdminDashboardPage />}
       </main>
       <Footer />
       <BottomNav />

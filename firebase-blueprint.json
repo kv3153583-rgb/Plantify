@@ -151,6 +151,47 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "productId", "authorName", "rating", "title", "comment", "verifiedPurchase", "createdAt"]
+    },
+    "CatalogProduct": {
+      "title": "CatalogProduct",
+      "description": "Admin-managed product listing override or new marketplace item. Non-PII public read, admin-only write.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "enum": ["plants", "seeds", "fertilizers", "medicines", "pots", "equipment"] },
+        "subCategory": { "type": "string", "maxLength": 80 },
+        "price": { "type": "number" },
+        "originalPrice": { "type": "number" },
+        "inStock": { "type": "boolean" },
+        "stockCount": { "type": "integer" },
+        "description": { "type": "string", "maxLength": 2000 },
+        "imageUrl": { "type": "string", "maxLength": 600000 },
+        "visualKey": { "type": "string", "maxLength": 60 },
+        "isLivePlant": { "type": "boolean" },
+        "isCustom": { "type": "boolean" },
+        "isDeleted": { "type": "boolean" },
+        "deliveryDays": { "type": "integer" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "integer" },
+        "tags": { "type": "array" },
+        "sections": { "type": "array" },
+        "plantInfo": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "subCategory", "price", "originalPrice", "inStock", "stockCount", "description", "isDeleted", "updatedBy", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized administrator marker document (read-only for owner, no client writes).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["uid", "email"]
     }
   },
   "firestore": {
@@ -189,6 +230,14 @@
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/Review" },
       "description": "Public product reviews."
+    },
+    "/catalogProducts/{productId}": {
+      "schema": { "$ref": "#/entities/CatalogProduct" },
+      "description": "Public marketplace catalog overrides and custom listings writable only by administrators."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Administrator membership records (server-managed, no client writes)."
     }
   }
 }

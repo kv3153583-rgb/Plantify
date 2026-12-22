@@ -14,6 +14,7 @@ import {
   Trash2,
   Download,
   Mail,
+  ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { formatINR } from '../data/catalog';
@@ -24,6 +25,7 @@ export const ProfilePage: React.FC = () => {
   const {
     user,
     isEmailVerified,
+    isAdmin,
     openAuthModal,
     logout,
     resendVerificationEmail,
@@ -130,6 +132,16 @@ export const ProfilePage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => navigate('admin')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#174E38] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#113C2B]"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Admin Dashboard
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleTheme}

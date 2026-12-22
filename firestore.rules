@@ -35,6 +35,51 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'krish9317620091@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSafeImageUrl(url) {
+      return url is string && url.size() <= 600000 && (
+        url == '' ||
+        url.matches('^https://.*') ||
+        url.matches('^/[^/].*') ||
+        url.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
+    function isValidCatalogProduct(data, productId) {
+      return data.keys().hasAll(['id', 'name', 'category', 'subCategory', 'price', 'originalPrice', 'inStock', 'stockCount', 'description', 'isDeleted', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'brand', 'category', 'subCategory', 'price', 'originalPrice', 'inStock', 'stockCount', 'description', 'imageUrl', 'visualKey', 'isLivePlant', 'isCustom', 'isDeleted', 'deliveryDays', 'rating', 'reviewCount', 'tags', 'sections', 'plantInfo', 'updatedBy', 'updatedAt'])
+        && data.id == productId
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80))
+        && data.category in ['plants', 'seeds', 'fertilizers', 'medicines', 'pots', 'equipment']
+        && data.subCategory is string && data.subCategory.size() <= 80
+        && data.price is number && data.price >= 0 && data.price <= 1000000
+        && data.originalPrice is number && data.originalPrice >= 0 && data.originalPrice <= 1000000
+        && data.inStock is bool
+        && data.stockCount is int && data.stockCount >= 0 && data.stockCount <= 100000
+        && data.description is string && data.description.size() <= 2000
+        && (!('imageUrl' in data) || isSafeImageUrl(data.imageUrl))
+        && (!('visualKey' in data) || (data.visualKey is string && data.visualKey.size() <= 60))
+        && (!('isLivePlant' in data) || data.isLivePlant is bool)
+        && (!('isCustom' in data) || data.isCustom is bool)
+        && data.isDeleted is bool
+        && (!('deliveryDays' in data) || (data.deliveryDays is int && data.deliveryDays >= 1 && data.deliveryDays <= 30))
+        && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
+        && (!('reviewCount' in data) || (data.reviewCount is int && data.reviewCount >= 0 && data.reviewCount <= 1000000))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 15))
+        && (!('sections' in data) || (data.sections is list && data.sections.size() <= 10))
+        && (!('plantInfo' in data) || data.plantInfo is map)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'defaultLocation', 'themePreference', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'defaultLocation', 'themePreference', 'createdAt', 'updatedAt'])
@@ -294,6 +339,26 @@ service cloud.firestore {
         && isValidReview(incoming())
         && incoming().createdAt == request.time;
       allow delete: if isValidId(reviewId) && isVerified() && existing().uid == request.auth.uid;
+    }
+
+    // Public Marketplace Catalog (Non-PII read; strictly administrator-only write)
+    match /catalogProducts/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isValidId(productId) && isAdmin()
+        && isValidCatalogProduct(incoming(), productId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isAdmin()
+        && isValidCatalogProduct(incoming(), productId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // Administrator Records (owner read-only; zero client writes)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isVerifiedOwner(adminId);
+      allow list, create, update, delete: if false;
     }
   }
 }

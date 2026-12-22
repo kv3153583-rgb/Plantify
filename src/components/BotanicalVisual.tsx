@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Leaf,
   Flower2,
@@ -73,6 +73,9 @@ export const BotanicalVisual: React.FC<BotanicalVisualProps> = ({
   imgClassName = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
   const theme = VISUAL_THEMES[visualKey] || VISUAL_THEMES.monstera;
 
   if (imageUrl && !imgFailed) {

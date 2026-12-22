@@ -4,11 +4,99 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getAuth, DecodedIdToken } from 'firebase-admin/auth';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Initialize Firebase Admin with projectId only (no-IAM verifyIdToken works on all AI Studio projects)
+function getFirebaseProjectId(): string | undefined {
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch (err) {
+    console.warn('[PLANTIFY] Could not read firebase-applet-config.json:', err instanceof Error ? err.message : String(err));
+  }
+  return process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || undefined;
+}
+
+const firebaseProjectId = getFirebaseProjectId();
+const adminApp = getApps().length
+  ? getApp()
+  : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
+
+function getAllowedAdminEmails(): Set<string> {
+  const configured = (process.env.ADMIN_EMAIL || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (configured.length > 0) {
+    return new Set(configured);
+  }
+  // Default authorized owner email provisioned in this workspace
+  return new Set(['krish9317620091@gmail.com']);
+}
+
+interface AuthenticatedRequest extends express.Request {
+  authToken?: DecodedIdToken;
+}
+
+async function verifyBearerToken(req: express.Request): Promise<DecodedIdToken | null> {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = header.slice(7).trim();
+  if (!token) return null;
+  try {
+    // Do NOT pass checkRevoked=true (requires IAM permissions unavailable on Starter Tier projects)
+    return await getAuth(adminApp).verifyIdToken(token);
+  } catch (err) {
+    console.warn('[PLANTIFY Auth] Token verification failed:', err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+async function requireAdmin(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+  const email = (decoded.email || '').trim().toLowerCase();
+  const allowed = getAllowedAdminEmails();
+  if (!decoded.email_verified || !email || !allowed.has(email)) {
+    return res.status(403).json({ error: 'Access denied. Administrator permissions required.' });
+  }
+  req.authToken = decoded;
+  return next();
+}
+
+const ALLOWED_CATEGORIES = new Set(['plants', 'seeds', 'fertilizers', 'medicines', 'pots', 'equipment']);
+
+function isSafeImageUrl(url: string): boolean {
+  if (url === '') return true;
+  if (url.length > 600000) return false;
+  if (url.startsWith('https://')) return true;
+  if (url.startsWith('/')) return !url.startsWith('//');
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url)) return true;
+  return false;
+}
+
+function sanitizeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100);
+}
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -48,6 +136,7 @@ interface CatalogSummaryItem {
   category: string;
   subCategory: string;
   price: number;
+  inStock?: boolean;
   tags?: string[];
   scientificName?: string;
 }
@@ -63,6 +152,129 @@ function stripDataUrlPrefix(base64OrDataUrl: string): { data: string; mimeType: 
 // Health Check
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'plantify' });
+});
+
+// Admin Authorization Status Check (verifies Firebase ID token server-side)
+app.get('/api/admin/status', async (req, res) => {
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    return res.status(401).json({ isAdmin: false, error: 'Authentication required.' });
+  }
+  const email = (decoded.email || '').trim().toLowerCase();
+  const isAdmin = Boolean(decoded.email_verified && email && getAllowedAdminEmails().has(email));
+  return res.json({
+    isAdmin,
+    uid: decoded.uid,
+    email: decoded.email || null,
+    emailVerified: Boolean(decoded.email_verified),
+  });
+});
+
+// Protected Admin Endpoint: Validate & sanitize product mutations before Firestore commit
+app.post('/api/admin/validate-product', requireAdmin, (req: AuthenticatedRequest, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const action = body.action === 'delete' || body.action === 'reset' ? body.action : 'save';
+    const rawId = typeof body.id === 'string' ? sanitizeId(body.id) : '';
+    if (!rawId || rawId.length < 2) {
+      return res.status(400).json({ error: 'Invalid product ID.' });
+    }
+
+    if (action === 'delete' || action === 'reset') {
+      return res.json({
+        valid: true,
+        action,
+        id: rawId,
+        verifiedBy: req.authToken?.email || null,
+      });
+    }
+
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 140) : '';
+    const brand = typeof body.brand === 'string' ? body.brand.trim().slice(0, 80) : 'Plantify Nursery';
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    const subCategory = typeof body.subCategory === 'string' ? body.subCategory.trim().slice(0, 80) : 'General';
+    const description = typeof body.description === 'string' ? body.description.trim().slice(0, 2000) : '';
+    const price = Number(body.price);
+    const originalPrice = Number(body.originalPrice ?? price);
+    const stockCount = Math.round(Number(body.stockCount ?? 0));
+    const inStock = Boolean(body.inStock) && stockCount >= 0;
+    const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+    const visualKey = typeof body.visualKey === 'string' ? body.visualKey.trim().slice(0, 60) : 'monstera';
+    const isLivePlant = Boolean(body.isLivePlant);
+    const deliveryDays = Math.max(1, Math.min(30, Math.round(Number(body.deliveryDays ?? 4))));
+    const tags = Array.isArray(body.tags)
+      ? body.tags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 15)
+      : [];
+    const sections = Array.isArray(body.sections)
+      ? body.sections.map((s) => String(s).trim().slice(0, 40)).filter(Boolean).slice(0, 10)
+      : ['recommended'];
+
+    if (name.length < 2) {
+      return res.status(400).json({ error: 'Product name must be at least 2 characters.' });
+    }
+    if (!ALLOWED_CATEGORIES.has(category)) {
+      return res.status(400).json({ error: 'Please select a valid product category.' });
+    }
+    if (!Number.isFinite(price) || price < 1 || price > 1000000) {
+      return res.status(400).json({ error: 'Price must be a valid amount between ₹1 and ₹10,00,000.' });
+    }
+    if (!Number.isFinite(originalPrice) || originalPrice < 0 || originalPrice > 1000000) {
+      return res.status(400).json({ error: 'Original price must be a valid amount.' });
+    }
+    if (!Number.isFinite(stockCount) || stockCount < 0 || stockCount > 100000) {
+      return res.status(400).json({ error: 'Stock count must be between 0 and 100,000.' });
+    }
+    if (!isSafeImageUrl(imageUrl)) {
+      return res.status(400).json({ error: 'Image must be an https:// URL, local asset path, or compressed JPEG/PNG/WebP under 450 KB.' });
+    }
+
+    let plantInfo: Record<string, unknown> | undefined;
+    if (body.plantInfo && typeof body.plantInfo === 'object') {
+      const pi = body.plantInfo as Record<string, unknown>;
+      plantInfo = {
+        commonName: String(pi.commonName || name).trim().slice(0, 100),
+        scientificName: String(pi.scientificName || '').trim().slice(0, 120),
+        sunlight: String(pi.sunlight || 'Bright indirect light').trim().slice(0, 120),
+        watering: String(pi.watering || 'When topsoil feels dry').trim().slice(0, 120),
+        soil: String(pi.soil || 'Well-draining potting mix').trim().slice(0, 120),
+        temperature: String(pi.temperature || '18°C – 30°C').trim().slice(0, 80),
+        height: String(pi.height || '25 – 40 cm').trim().slice(0, 80),
+        difficulty: ['Easy', 'Moderate', 'Expert'].includes(String(pi.difficulty)) ? String(pi.difficulty) : 'Easy',
+        suitability: ['Indoor', 'Outdoor', 'Indoor & Outdoor'].includes(String(pi.suitability))
+          ? String(pi.suitability)
+          : 'Indoor',
+        careInstructions: String(pi.careInstructions || '').trim().slice(0, 800),
+        airPurifying: Boolean(pi.airPurifying),
+        petFriendly: Boolean(pi.petFriendly),
+      };
+    }
+
+    return res.json({
+      valid: true,
+      verifiedBy: req.authToken?.email || null,
+      sanitized: {
+        id: rawId,
+        name,
+        brand: brand || 'Plantify Nursery',
+        category,
+        subCategory: subCategory || 'General',
+        description: description || `${name} curated by Plantify.`,
+        price: Math.round(price),
+        originalPrice: Math.max(Math.round(price), Math.round(originalPrice)),
+        stockCount,
+        inStock: inStock && stockCount > 0,
+        imageUrl,
+        visualKey: visualKey || 'monstera',
+        isLivePlant,
+        deliveryDays,
+        tags,
+        sections,
+        ...(plantInfo ? { plantInfo } : {}),
+      },
+    });
+  } catch (err) {
+    return handleApiError(res, err, 'Unable to validate product update.');
+  }
 });
 
 // 1. AI Plant Doctor Diagnosis
@@ -344,6 +556,163 @@ app.post('/api/ai/care-advice', async (req, res) => {
     return res.json(JSON.parse(raw));
   } catch (err) {
     return handleApiError(res, err, 'Unable to generate personalized care advice right now.');
+  }
+});
+
+// 5. Conversational AI Plant Assistant (Multi-turn Text + Photo + Follow-Up Context)
+interface ChatTurnInput {
+  role: 'user' | 'assistant';
+  text: string;
+  imageBase64?: string;
+  mimeType?: string;
+}
+
+app.post('/api/ai/chat', async (req, res) => {
+  try {
+    const { messages, catalog } = req.body as {
+      messages?: ChatTurnInput[];
+      catalog?: CatalogSummaryItem[];
+    };
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({ error: 'Please enter a message or upload a plant photo.' });
+    }
+
+    const sanitizedTurns = messages
+      .filter(
+        (m) =>
+          m &&
+          (m.role === 'user' || m.role === 'assistant') &&
+          (typeof m.text === 'string' || typeof m.imageBase64 === 'string')
+      )
+      .slice(-14)
+      .map((m) => ({
+        role: m.role,
+        text: typeof m.text === 'string' ? m.text.trim().slice(0, 1500) : '',
+        imageBase64:
+          m.role === 'user' && typeof m.imageBase64 === 'string' && m.imageBase64.length > 20
+            ? m.imageBase64
+            : undefined,
+        mimeType: typeof m.mimeType === 'string' ? m.mimeType : undefined,
+      }));
+
+    if (sanitizedTurns.length === 0) {
+      return res.status(400).json({ error: 'Please enter a message or attach a photo.' });
+    }
+
+    // Attach up to the 3 most recent user-uploaded photographs so follow-up questions keep visual context
+    const imageTurnIndices: number[] = [];
+    for (let i = sanitizedTurns.length - 1; i >= 0 && imageTurnIndices.length < 3; i--) {
+      if (sanitizedTurns[i].imageBase64) {
+        imageTurnIndices.unshift(i);
+      }
+    }
+    const attachedImageMap = new Map<number, number>();
+    const contentBlocks: Array<
+      { type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }
+    > = [];
+
+    imageTurnIndices.forEach((turnIdx, orderIdx) => {
+      const turn = sanitizedTurns[turnIdx];
+      if (!turn.imageBase64) return;
+      const parsed = stripDataUrlPrefix(turn.imageBase64);
+      const imageNum = orderIdx + 1;
+      attachedImageMap.set(turnIdx, imageNum);
+      contentBlocks.push({
+        type: 'text',
+        text: `[Attached Photo #${imageNum} from earlier in this conversation]`,
+      });
+      contentBlocks.push({
+        type: 'image',
+        mime_type: turn.mimeType || parsed.mimeType,
+        data: parsed.data,
+      });
+    });
+
+    const transcript = sanitizedTurns
+      .map((t, idx) => {
+        const speaker = t.role === 'user' ? 'User' : 'Plantify AI';
+        const imgTag = attachedImageMap.has(idx)
+          ? ` [with Attached Photo #${attachedImageMap.get(idx)}]`
+          : t.imageBase64
+          ? ' [with an earlier photo]'
+          : '';
+        return `${speaker}${imgTag}: ${t.text || '(Shared a plant photo for identification and advice)'}`;
+      })
+      .join('\n\n');
+
+    const validIds = new Set((catalog || []).map((c) => c.id));
+    const catalogSnippet = (catalog || [])
+      .slice(0, 45)
+      .map(
+        (c) =>
+          `${c.id} | ${c.name} | ${c.category}/${c.subCategory} | ₹${c.price} | ${
+            c.inStock === false ? 'Out of stock' : 'In stock'
+          }`
+      )
+      .join('\n');
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'You are Plantify AI, a warm, knowledgeable conversational botanist and plant-care assistant. Answer ANY plant-related question accurately and naturally: watering, sunlight, soil mixes, fertilizers, repotting, pruning, pests, diseases, indoor/outdoor care, propagation, seasonal adjustments, and plant identification. When photographs are attached in the conversation, carefully analyze them and remember them across follow-up questions (even when the user asks "should I move it to shade?" or "how often should I water that plant?"). If a photo is blurry, dark, or does not clearly show a plant, set isUnclearImage to true and kindly ask for a clearer photo without fabricating a diagnosis. Keep replies well-structured, concise, friendly, and easy to read (short paragraphs or plain bullet lines with "- "). Do NOT invent medical/toxicology certainties; include a gentle caution for severe issues or pet toxicity. Recommend matching Plantify product IDs ONLY from the provided live catalog when genuinely helpful (prefer in-stock items; respect exact prices shown).',
+      input: [
+        ...contentBlocks,
+        {
+          type: 'text',
+          text: `Conversation history:\n${transcript}\n\nRespond to the latest User message using full context from the conversation and any attached photographs.\n\nCurrent live Plantify catalog (use ONLY exact IDs for matchedProductIds):\n${catalogSnippet}`,
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            reply: { type: 'string' },
+            identifiedPlant: { type: 'string' },
+            isUnclearImage: { type: 'boolean' },
+            matchedProductIds: { type: 'array', items: { type: 'string' } },
+            suggestedFollowUps: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['reply', 'isUnclearImage', 'matchedProductIds', 'suggestedFollowUps'],
+        },
+      },
+      store: false,
+    });
+
+    const raw = interaction.output_text?.trim();
+    if (!raw) {
+      throw new Error('Empty response received from Plantify AI.');
+    }
+
+    const result = JSON.parse(raw);
+    const reply = typeof result.reply === 'string' && result.reply.trim()
+      ? result.reply.trim()
+      : 'Could you share a little more detail about your plant or upload a clearer photo?';
+    const matchedProductIds = Array.isArray(result.matchedProductIds)
+      ? result.matchedProductIds.filter((id: string) => validIds.has(id)).slice(0, 4)
+      : [];
+    const suggestedFollowUps = Array.isArray(result.suggestedFollowUps)
+      ? result.suggestedFollowUps
+          .map((q: unknown) => String(q).trim())
+          .filter(Boolean)
+          .slice(0, 3)
+      : [];
+
+    return res.json({
+      reply,
+      identifiedPlant:
+        typeof result.identifiedPlant === 'string' && result.identifiedPlant.trim()
+          ? result.identifiedPlant.trim()
+          : undefined,
+      isUnclearImage: Boolean(result.isUnclearImage),
+      matchedProductIds,
+      suggestedFollowUps,
+    });
+  } catch (err) {
+    return handleApiError(res, err, 'Unable to reach Plantify AI right now. Please try again in a moment.');
   }
 });
 

@@ -15,30 +15,30 @@ function makeError(message: string, status?: number, code?: string): FetchJsonEr
   return err;
 }
 
-function messageForStatus(status: number): string {
+function messageForStatus(status: number, statusText = '', detail = ''): string {
+  const suffix = detail ? `: ${detail}` : '';
+  const statusLabel = status ? `HTTP ${status}${statusText ? ` ${statusText}` : ''}` : 'Network error';
   switch (status) {
     case 400:
-      return 'Invalid request. Please check your message or photo and try again.';
+      return detail || `Invalid request (${statusLabel}).`;
     case 401:
-      return 'Authentication required. Please sign in and try again.';
+      return detail || `Authentication required (${statusLabel}).`;
     case 403:
-      return 'Access denied. You do not have permission for this action.';
+      return detail || `Access denied (${statusLabel}).`;
     case 404:
-      return 'AI service endpoint was not found. Please refresh the app and try again.';
+      return detail || `AI service endpoint not found (${statusLabel}).`;
     case 408:
     case 504:
-      return 'Request timed out while waiting for the AI service. Please try again.';
+      return detail || `Request timed out while waiting for the AI service (${statusLabel}).`;
     case 413:
-      return 'Image is too large. Please upload a smaller photograph (under 4 MB).';
+      return detail || `Image is too large (${statusLabel}). Please upload a smaller photograph (under 4 MB).`;
     case 429:
-      return 'AI usage limit reached temporarily. Please try again shortly.';
+      return detail || `AI usage limit reached temporarily (${statusLabel}).`;
     case 502:
     case 503:
-      return 'AI service is temporarily unavailable. Please try again in a moment.';
+      return detail || `AI service temporarily unavailable (${statusLabel}).`;
     default:
-      return status >= 500
-        ? 'AI service temporarily unavailable. Please try again shortly.'
-        : 'Unable to complete this request. Please try again.';
+      return `${statusLabel}${suffix}`;
   }
 }
 
@@ -69,11 +69,8 @@ export async function fetchJson<T = Record<string, unknown>>(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw makeError('Request timed out while waiting for the AI service. Please try again.', 504, 'TIMEOUT');
     }
-    throw makeError(
-      'Unable to reach the server. Please check your internet connection and try again.',
-      0,
-      'NETWORK_ERROR'
-    );
+    const rawMsg = (err as { message?: string })?.message || String(err);
+    throw makeError(rawMsg || 'Network error while reaching the server.', 0, 'NETWORK_ERROR');
   } finally {
     window.clearTimeout(timer);
   }
@@ -81,11 +78,10 @@ export async function fetchJson<T = Record<string, unknown>>(
   let rawText = '';
   try {
     rawText = await resp.text();
-  } catch {
+  } catch (err) {
+    const readMsg = (err as { message?: string })?.message || String(err);
     throw makeError(
-      resp.ok
-        ? 'The server returned an incomplete response. Please try again.'
-        : messageForStatus(resp.status),
+      resp.ok ? readMsg : messageForStatus(resp.status, resp.statusText, readMsg),
       resp.status,
       'READ_ERROR'
     );
@@ -95,8 +91,8 @@ export async function fetchJson<T = Record<string, unknown>>(
   if (!trimmed) {
     throw makeError(
       resp.ok
-        ? 'The server returned an empty response. Please try again.'
-        : messageForStatus(resp.status),
+        ? `Empty response body (HTTP ${resp.status}${resp.statusText ? ` ${resp.statusText}` : ''}).`
+        : messageForStatus(resp.status, resp.statusText),
       resp.status,
       'EMPTY_RESPONSE'
     );
@@ -105,11 +101,13 @@ export async function fetchJson<T = Record<string, unknown>>(
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
-  } catch {
+  } catch (err) {
+    const snippet = trimmed.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
+    const parseMsg = (err as { message?: string })?.message || String(err);
     throw makeError(
       resp.ok
-        ? 'The server returned an unexpected response format. Please try again.'
-        : messageForStatus(resp.status),
+        ? `Invalid JSON response (HTTP ${resp.status}): ${snippet || parseMsg}`
+        : messageForStatus(resp.status, resp.statusText, snippet),
       resp.status,
       'INVALID_JSON'
     );
@@ -117,17 +115,25 @@ export async function fetchJson<T = Record<string, unknown>>(
 
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     if (!resp.ok) {
-      throw makeError(messageForStatus(resp.status), resp.status, 'BAD_RESPONSE');
+      throw makeError(messageForStatus(resp.status, resp.statusText), resp.status, 'BAD_RESPONSE');
     }
-    throw makeError('The server returned an unexpected response format. Please try again.', resp.status, 'BAD_RESPONSE');
+    throw makeError(`Unexpected response format (HTTP ${resp.status}).`, resp.status, 'BAD_RESPONSE');
   }
 
   const record = parsed as Record<string, unknown>;
 
   if (!resp.ok) {
-    const serverMsg = typeof record.error === 'string' && record.error.trim() ? record.error.trim() : undefined;
+    const serverMsg =
+      (typeof record.error === 'string' && record.error.trim()) ||
+      (typeof record.message === 'string' && record.message.trim()) ||
+      (typeof record.details === 'string' && record.details.trim()) ||
+      '';
     const serverCode = typeof record.code === 'string' ? record.code : undefined;
-    throw makeError(serverMsg || messageForStatus(resp.status), resp.status, serverCode);
+    throw makeError(
+      serverMsg || messageForStatus(resp.status, resp.statusText),
+      resp.status,
+      serverCode
+    );
   }
 
   return parsed as T;

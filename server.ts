@@ -137,8 +137,14 @@ class ApiHttpError extends Error {
   }
 }
 
+const GEMINI_MODEL = 'gemini-2.5-flash';
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const apiKey =
+    viteEnv?.VITE_GEMINI_API_KEY?.trim() ||
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.VITE_GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new ApiHttpError(
       'AI service configuration is missing (GEMINI_API_KEY). Please configure it in Settings > Secrets.',
@@ -267,7 +273,7 @@ function handleApiError(res: express.Response, err: unknown, fallbackMessage: st
     });
   }
   return res.status(500).json({
-    error: fallbackMessage || 'AI service temporarily unavailable. Please try again shortly.',
+    error: message || fallbackMessage || 'AI service temporarily unavailable. Please try again shortly.',
     code: 'AI_ERROR',
   });
 }
@@ -511,7 +517,7 @@ app.post('/api/ai/plant-doctor', async (req, res) => {
     const ai = getGeminiClient();
     const interaction = await withTimeout(
       ai.interactions.create({
-      model: 'gemini-helium',
+      model: GEMINI_MODEL,
       system_instruction:
         'You are Plantify AI Plant Doctor, a careful, honest botanical diagnostician. Analyze the uploaded photograph thoroughly. If the image is blurry, dark, too far away, obstructed, or does not clearly show a plant/leaf/stem/soil, set isClear to false and politely request a clearer photo without inventing a diagnosis. Never state an uncertain disease as 100% confirmed — use measured language ("Possible...", "Consistent with...") and calibrate confidenceScore honestly. Recommend matching product IDs ONLY from the provided Plantify catalog list.',
       input: [
@@ -607,7 +613,7 @@ app.post('/api/ai/smart-search', async (req, res) => {
     const ai = getGeminiClient();
     const interaction = await withTimeout(
       ai.interactions.create({
-      model: 'gemini-helium',
+      model: GEMINI_MODEL,
       system_instruction:
         'You are the Plantify Smart Search engine. Distinguish clearly whether the user prompt is a "shopping" request (finding products to buy), a "gardening_advice" question (care, sunlight, pests, watering), or "hybrid" (both). Match relevant product IDs strictly from the supplied catalog (respecting price limits like "under ₹500" carefully!). Keep assistantMessage friendly, practical, concise (2-4 sentences).',
       input: `User query: "${userQuery.trim()}"\n\nPlantify Catalog:\n${catalogSnippet}`,
@@ -678,7 +684,7 @@ app.post('/api/ai/camera-search', async (req, res) => {
     const ai = getGeminiClient();
     const interaction = await withTimeout(
       ai.interactions.create({
-      model: 'gemini-helium',
+      model: GEMINI_MODEL,
       system_instruction:
         'You are Plantify Visual Search. Identify the plant, pot, seed packet, or gardening tool shown in the photograph and return closely matching product IDs from the Plantify catalog ONLY.',
       input: [
@@ -735,7 +741,7 @@ app.post('/api/ai/care-advice', async (req, res) => {
     const ai = getGeminiClient();
     const interaction = await withTimeout(
       ai.interactions.create({
-      model: 'gemini-helium',
+      model: GEMINI_MODEL,
       system_instruction:
         'You are a friendly botanist providing concise, practical care instructions for a home plant owner. Give specific watering, light, soil/fertilizer, and seasonal tips.',
       input: `Plant: ${nickname || species} (${species})\nSpot: ${location || 'Indoor'}\nCurrent watering schedule: every ${wateringIntervalDays || 7} days\nOwner notes: ${notes || 'None'}`,
@@ -863,7 +869,7 @@ app.post('/api/ai/chat', async (req, res) => {
     const ai = getGeminiClient();
     const interaction = await withTimeout(
       ai.interactions.create({
-      model: 'gemini-helium',
+      model: GEMINI_MODEL,
       system_instruction:
         'You are Plantify AI, a warm, knowledgeable conversational botanist and plant-care assistant. Answer ANY plant-related question accurately and naturally: watering, sunlight, soil mixes, fertilizers, repotting, pruning, pests, diseases, indoor/outdoor care, propagation, seasonal adjustments, and plant identification. When photographs are attached in the conversation, carefully analyze them and remember them across follow-up questions (even when the user asks "should I move it to shade?" or "how often should I water that plant?"). If a photo is blurry, dark, or does not clearly show a plant, set isUnclearImage to true and kindly ask for a clearer photo without fabricating a diagnosis. Keep replies well-structured, concise, friendly, and easy to read (short paragraphs or plain bullet lines with "- "). Do NOT invent medical/toxicology certainties; include a gentle caution for severe issues or pet toxicity. Recommend matching Plantify product IDs ONLY from the provided live catalog when genuinely helpful (prefer in-stock items; respect exact prices shown).',
       input: [

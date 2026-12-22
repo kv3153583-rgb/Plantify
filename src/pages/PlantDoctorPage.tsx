@@ -323,7 +323,7 @@ export const PlantDoctorPage: React.FC = () => {
       };
       setMessages((prev) => [...prev.filter((m) => !m.isError), assistantMsg]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Something went wrong reaching Plantify AI. Please try again.';
+      const msg = (err as { message?: string })?.message || String(err);
       setLastFailedPayload(historyToSend);
       setMessages((prev) => [
         ...prev.filter((m) => !m.isError),
@@ -479,7 +479,7 @@ export const PlantDoctorPage: React.FC = () => {
       setResult(diagnosis);
       await saveScan(diagnosis);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to analyze this image right now.';
+      const msg = (err as { message?: string })?.message || String(err);
       setError(msg);
       showToast(msg, 'error');
     } finally {

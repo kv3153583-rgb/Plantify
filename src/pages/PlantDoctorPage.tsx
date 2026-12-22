@@ -19,7 +19,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { ChatMessage, PlantDiagnosis } from '../types';
 import { ProductCard } from '../components/ProductCard';
-import { fetchJson } from '../lib/apiClient';
+import { sendPlantChat, diagnosePlantImage } from '../lib/apiClient';
 
 const CHAT_STORAGE_KEY = 'plantify_ai_chat_v1';
 
@@ -282,33 +282,20 @@ export const PlantDoctorPage: React.FC = () => {
           mimeType: m.mimeType || 'image/jpeg',
         }));
 
-      const data = await fetchJson<{
-        reply?: string;
-        identifiedPlant?: string;
-        isUnclearImage?: boolean;
-        matchedProductIds?: string[];
-        suggestedFollowUps?: string[];
-      }>(
-        '/api/ai/chat',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            messages: cleanHistory,
-            catalog: products.map((p) => ({
-              id: p.id,
-              name: p.name,
-              category: p.category,
-              subCategory: p.subCategory,
-              price: p.price,
-              inStock: p.inStock,
-            })),
-          }),
-        },
-        45000
+      const data = await sendPlantChat(
+        cleanHistory,
+        products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          subCategory: p.subCategory,
+          price: p.price,
+          inStock: p.inStock,
+        }))
       );
 
       if (typeof data.reply !== 'string' || !data.reply.trim()) {
-        throw new Error('AI service returned an empty answer. Please try again.');
+        throw new Error('AI service returned an empty answer.');
       }
 
       const assistantMsg: ChatMessage = {
@@ -446,29 +433,22 @@ export const PlantDoctorPage: React.FC = () => {
     setAnalyzing(true);
     setError('');
     try {
-      const data = await fetchJson<PlantDiagnosis>(
-        '/api/ai/plant-doctor',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            imageBase64: previewUrl,
-            mimeType,
-            question: question.trim(),
-            catalog: products.map((p) => ({
-              id: p.id,
-              name: p.name,
-              category: p.category,
-              subCategory: p.subCategory,
-              price: p.price,
-              inStock: p.inStock,
-            })),
-          }),
-        },
-        45000
-      );
+      const data = await diagnosePlantImage({
+        imageBase64: previewUrl,
+        mimeType,
+        question: question.trim(),
+        catalog: products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          subCategory: p.subCategory,
+          price: p.price,
+          inStock: p.inStock,
+        })),
+      });
 
       if (typeof data.isClear !== 'boolean' || !data.identifiedPlant) {
-        throw new Error('The AI service returned an incomplete diagnosis. Please try again.');
+        throw new Error('The AI service returned an incomplete diagnosis.');
       }
 
       const thumb = await compressToThumbnail(previewUrl);

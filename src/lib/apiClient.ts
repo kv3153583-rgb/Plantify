@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import type { PlantDiagnosis } from '../types';
 
-export const GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export interface CatalogSummaryItem {
   id: string;
@@ -39,6 +39,68 @@ function makeError(message: string, status?: number, code?: string): FetchJsonEr
   return err;
 }
 
+function toUserFriendlyAiError(err: unknown, fallback = 'Sorry, our plant assistant ran into an unexpected problem. Please try again.'): string {
+  const raw = ((err as { message?: string })?.message || String(err || '')).trim();
+  if (!raw) return fallback;
+  const lower = raw.toLowerCase();
+
+  // Pass through friendly client-side validation messages that contain no JSON/model IDs
+  const looksTechnical =
+    /[{}]/.test(raw) ||
+    /models\/gemini|gemini-\d|http\s+\d{3}|status\s*\d{3}|syntaxerror|typeerror|referenceerror|err_/i.test(raw) ||
+    /^\d{3}\s+/.test(raw);
+
+  if (
+    lower.includes('missing gemini api key') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('config_missing') ||
+    lower.includes('config_invalid')
+  ) {
+    return 'The plant assistant is temporarily unavailable due to a configuration issue. Please try again later.';
+  }
+  if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota') || lower.includes('rate limit')) {
+    return 'Our plant assistant is busy right now. Please wait a moment and try again.';
+  }
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('deadline_exceeded') || lower.includes('abort')) {
+    return 'The request took too long to respond. Please check your connection and try again.';
+  }
+  if (lower.includes('too large') || lower.includes('413') || lower.includes('payload_too_large')) {
+    return 'That photo is too large. Please upload a smaller image (under 4 MB).';
+  }
+  if (
+    lower.includes('invalid image') ||
+    lower.includes('unsupported image') ||
+    lower.includes('unsupported mime') ||
+    lower.includes('unable to process input image') ||
+    lower.includes('corrupt')
+  ) {
+    return 'We could not read that image. Please upload a clear JPEG, PNG, WebP, or GIF photo of your plant.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
+    return 'Unable to reach our plant assistant. Please check your internet connection and try again.';
+  }
+  if (lower.includes('empty response') || lower.includes('empty answer') || lower.includes('invalid json') || lower.includes('incomplete')) {
+    return 'The plant assistant returned an incomplete answer. Please try again.';
+  }
+  if (
+    lower.includes('no longer available') ||
+    lower.includes('not_found') ||
+    lower.includes('not found') ||
+    lower.includes('unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('503') ||
+    lower.includes('502')
+  ) {
+    return 'Our plant assistant is temporarily unavailable. Please try again in a moment.';
+  }
+  if (looksTechnical) {
+    return fallback;
+  }
+  return raw;
+}
+
 function getGeminiClient(): GoogleGenAI {
   const procEnv =
     typeof globalThis !== 'undefined'
@@ -46,9 +108,7 @@ function getGeminiClient(): GoogleGenAI {
       : undefined;
   const apiKey = (import.meta.env.VITE_GEMINI_API_KEY || procEnv?.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'Missing Gemini API key. Configure VITE_GEMINI_API_KEY in your environment variables and rebuild.'
-    );
+    throw new Error('The plant assistant is temporarily unavailable due to a configuration issue. Please try again later.');
   }
   return new GoogleGenAI({ apiKey });
 }
@@ -77,7 +137,7 @@ function parseAiJson(raw: string | undefined | null): Record<string, unknown> {
       }
     }
   }
-  throw new Error(`Invalid JSON returned by AI model: ${cleaned.slice(0, 200)}`);
+  throw new Error('The plant assistant returned an incomplete answer. Please try again.');
 }
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
@@ -253,8 +313,7 @@ export async function sendPlantChat(
         : [],
     };
   } catch (err) {
-    const rawMsg = (err as { message?: string })?.message || String(err);
-    throw new Error(rawMsg);
+    throw new Error(toUserFriendlyAiError(err));
   }
 }
 
@@ -357,8 +416,9 @@ export async function diagnosePlantImage(params: {
           : 'AI results are preliminary guidance based on visual cues. Serious or spreading plant-health issues may require confirmation from a local horticulturist or agricultural extension expert.',
     };
   } catch (err) {
-    const rawMsg = (err as { message?: string })?.message || String(err);
-    throw new Error(rawMsg);
+    throw new Error(
+      toUserFriendlyAiError(err, 'Unable to analyze this plant photo right now. Please try again.')
+    );
   }
 }
 
@@ -391,10 +451,9 @@ export async function fetchJson<T = Record<string, unknown>>(
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw makeError('Request timed out while waiting for the server.', 504, 'TIMEOUT');
+      throw makeError('The request took too long to respond. Please check your connection and try again.', 504, 'TIMEOUT');
     }
-    const rawMsg = (err as { message?: string })?.message || String(err);
-    throw makeError(rawMsg, 0, 'NETWORK_ERROR');
+    throw makeError(toUserFriendlyAiError(err), 0, 'NETWORK_ERROR');
   } finally {
     window.clearTimeout(timer);
   }
@@ -403,14 +462,15 @@ export async function fetchJson<T = Record<string, unknown>>(
   try {
     rawText = await resp.text();
   } catch (err) {
-    const readMsg = (err as { message?: string })?.message || String(err);
-    throw makeError(readMsg, resp.status, 'READ_ERROR');
+    throw makeError(toUserFriendlyAiError(err), resp.status, 'READ_ERROR');
   }
 
   const trimmed = rawText.trim();
   if (!trimmed) {
     throw makeError(
-      `Empty response body (HTTP ${resp.status}${resp.statusText ? ` ${resp.statusText}` : ''}).`,
+      resp.ok
+        ? 'The service returned an empty response. Please try again.'
+        : 'Our plant assistant is temporarily unavailable. Please try again in a moment.',
       resp.status,
       'EMPTY_RESPONSE'
     );
@@ -419,11 +479,9 @@ export async function fetchJson<T = Record<string, unknown>>(
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
-  } catch (err) {
-    const snippet = trimmed.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
-    const parseMsg = (err as { message?: string })?.message || String(err);
+  } catch {
     throw makeError(
-      `HTTP ${resp.status}${resp.statusText ? ` ${resp.statusText}` : ''}: ${snippet || parseMsg}`,
+      'The service returned an unexpected response. Please try again.',
       resp.status,
       'INVALID_JSON'
     );
@@ -431,7 +489,7 @@ export async function fetchJson<T = Record<string, unknown>>(
 
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw makeError(
-      `HTTP ${resp.status}${resp.statusText ? ` ${resp.statusText}` : ''}: Unexpected response format.`,
+      'The service returned an unexpected response. Please try again.',
       resp.status,
       'BAD_RESPONSE'
     );
@@ -440,13 +498,13 @@ export async function fetchJson<T = Record<string, unknown>>(
   const record = parsed as Record<string, unknown>;
 
   if (!resp.ok) {
-    const serverMsg =
+    const rawServerMsg =
       (typeof record.error === 'string' && record.error.trim()) ||
       (typeof record.message === 'string' && record.message.trim()) ||
       (typeof record.details === 'string' && record.details.trim()) ||
-      `HTTP ${resp.status}${resp.statusText ? ` ${resp.statusText}` : ''}`;
+      `HTTP ${resp.status}`;
     const serverCode = typeof record.code === 'string' ? record.code : undefined;
-    throw makeError(serverMsg, resp.status, serverCode);
+    throw makeError(toUserFriendlyAiError(rawServerMsg), resp.status, serverCode);
   }
 
   return parsed as T;

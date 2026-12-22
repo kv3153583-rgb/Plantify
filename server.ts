@@ -137,7 +137,7 @@ class ApiHttpError extends Error {
   }
 }
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 function getGeminiClient(): GoogleGenAI {
   const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
@@ -233,25 +233,25 @@ function handleApiError(res: express.Response, err: unknown, fallbackMessage: st
 
   if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('unauthenticated')) {
     return res.status(503).json({
-      error: 'AI API key is invalid or unauthorized. Please check GEMINI_API_KEY in Settings > Secrets.',
+      error: 'The plant assistant is temporarily unavailable due to a configuration issue. Please try again later.',
       code: 'CONFIG_INVALID',
     });
   }
   if (lower.includes('not configured') || lower.includes('missing gemini_api_key')) {
     return res.status(503).json({
-      error: 'AI service configuration is missing (GEMINI_API_KEY). Please add it in Settings > Secrets.',
+      error: 'The plant assistant is temporarily unavailable due to a configuration issue. Please try again later.',
       code: 'CONFIG_MISSING',
     });
   }
   if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
     return res.status(429).json({
-      error: 'AI usage limit reached temporarily. Please try again shortly.',
+      error: 'Our plant assistant is busy right now. Please wait a moment and try again.',
       code: 'RATE_LIMITED',
     });
   }
   if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('deadline_exceeded')) {
     return res.status(504).json({
-      error: 'Request timed out while waiting for the AI service. Please try again.',
+      error: 'The request took too long to respond. Please check your connection and try again.',
       code: 'TIMEOUT',
     });
   }
@@ -262,18 +262,25 @@ function handleApiError(res: express.Response, err: unknown, fallbackMessage: st
     lower.includes('corrupt')
   ) {
     return res.status(400).json({
-      error: 'Invalid image format. Please upload a clear JPEG, PNG, WebP, or GIF photograph.',
+      error: 'We could not read that image. Please upload a clear JPEG, PNG, WebP, or GIF photo of your plant.',
       code: 'INVALID_IMAGE',
     });
   }
-  if (lower.includes('unavailable') || lower.includes('503') || lower.includes('502') || lower.includes('overloaded')) {
+  if (
+    lower.includes('no longer available') ||
+    lower.includes('not_found') ||
+    lower.includes('unavailable') ||
+    lower.includes('503') ||
+    lower.includes('502') ||
+    lower.includes('overloaded')
+  ) {
     return res.status(503).json({
-      error: 'AI service temporarily unavailable. Please try again in a moment.',
+      error: 'Our plant assistant is temporarily unavailable. Please try again in a moment.',
       code: 'SERVICE_UNAVAILABLE',
     });
   }
   return res.status(500).json({
-    error: message || fallbackMessage || 'AI service temporarily unavailable. Please try again shortly.',
+    error: fallbackMessage || 'Sorry, our plant assistant ran into an unexpected problem. Please try again.',
     code: 'AI_ERROR',
   });
 }

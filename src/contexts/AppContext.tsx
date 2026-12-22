@@ -3,6 +3,8 @@ import {
   User,
   onAuthStateChanged,
   signInWithPopup,
+  setPersistence,
+  browserLocalPersistence,
   signOut,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
@@ -704,6 +706,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeAuthModal = useCallback(() => setAuthModalOpen(false), []);
 
   const signInWithGoogle = useCallback(async () => {
+    await setPersistence(auth, browserLocalPersistence);
     const res = await signInWithPopup(auth, googleProvider);
     showToast(`Welcome back, ${res.user.displayName || 'friend'}!`);
     setAuthModalOpen(false);

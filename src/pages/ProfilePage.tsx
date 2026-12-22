@@ -20,7 +20,54 @@ import { useApp } from '../contexts/AppContext';
 import { formatINR } from '../data/catalog';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ProductCard } from '../components/ProductCard';
+import { BotanicalVisual } from '../components/BotanicalVisual';
 import { isDefaultAdminEmail } from '../lib/firebase';
+import { OrderStatus } from '../types';
+
+const ORDER_STATUS_STYLES: Record<OrderStatus, { label: string; className: string }> = {
+  pending: {
+    label: 'Pending',
+    className:
+      'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300',
+  },
+  confirmed: {
+    label: 'Confirmed',
+    className:
+      'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900 dark:bg-sky-950/50 dark:text-sky-300',
+  },
+  preparing: {
+    label: 'Preparing',
+    className:
+      'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-300',
+  },
+  shipped: {
+    label: 'Shipped',
+    className:
+      'border-violet-200 bg-violet-50 text-violet-800 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300',
+  },
+  delivered: {
+    label: 'Delivered',
+    className:
+      'border-[#CFE0CC] bg-[#F2F7F1] text-[#174E38] dark:border-[#2B4333] dark:bg-[#1B2C21] dark:text-[#8BC997]',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    className:
+      'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300',
+  },
+};
+
+function formatOrderDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
+  return date.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -37,6 +84,7 @@ export const ProfilePage: React.FC = () => {
     addAddress,
     deleteAddress,
     orders,
+    unreadOrderCount,
     cancelOrder,
     wishlist,
     products,
@@ -49,6 +97,7 @@ export const ProfilePage: React.FC = () => {
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [section, setSection] = useState<'orders' | 'wishlist' | 'addresses' | 'settings'>('orders');
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [photoURL, setPhotoURL] = useState(user?.photoURL || '');
   const [addrLabel, setAddrLabel] = useState('Home');
@@ -140,7 +189,12 @@ export const ProfilePage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#174E38] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#113C2B]"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              Admin Dashboard
+              <span>Admin Dashboard</span>
+              {unreadOrderCount > 0 && (
+                <span className="inline-flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                  {unreadOrderCount > 99 ? '99+' : unreadOrderCount}
+                </span>
+              )}
             </button>
           )}
           <button
@@ -255,38 +309,114 @@ export const ProfilePage: React.FC = () => {
               No orders placed yet.
             </div>
           ) : (
-            orders.map((ord) => (
-              <article
-                key={ord.id}
-                className="rounded-2xl border border-[#E3ECE1] dark:border-[#233028] bg-white dark:bg-[#161E19] p-5 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                  <div>
-                    <span className="font-semibold tabular-nums">Order #{ord.orderNumber}</span>
-                    <span className="mx-2 text-[#7C897D]">·</span>
-                    <span className="text-xs text-[#617062]">{ord.createdAt.slice(0, 10)}</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs font-medium capitalize text-[#174E38] dark:text-[#86C493]">
-                      {ord.status}
+            orders.map((ord) => {
+              const badge = ORDER_STATUS_STYLES[ord.status] || ORDER_STATUS_STYLES.pending;
+              const paymentLabel =
+                ord.paymentMethod === 'COD' ? 'Cash on Delivery' : ord.paymentMethod;
+              const paymentStatus =
+                ord.paymentStatus || (ord.paymentMethod === 'COD' ? 'pending' : 'paid');
+              const canCancel = ord.status === 'pending' || ord.status === 'confirmed';
+              const isConfirming = confirmCancelId === ord.id;
+
+              return (
+                <article
+                  key={ord.id}
+                  className="rounded-2xl border border-[#E3ECE1] dark:border-[#233028] bg-white dark:bg-[#161E19] p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 text-sm">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold tabular-nums text-[#242824] dark:text-[#EDF3EE]">
+                          Order #{ord.orderNumber}
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#617062] dark:text-[#8E9F92]">
+                        {formatOrderDateTime(ord.createdAt)} · {paymentLabel} ({paymentStatus})
+                      </p>
+                      <p className="text-[11px] font-mono text-[#7C897D]">ID: {ord.id}</p>
+                    </div>
+                    <span className="font-bold text-base tabular-nums text-[#242824] dark:text-[#EDF3EE]">
+                      {formatINR(ord.total)}
                     </span>
-                    <span className="font-bold tabular-nums">{formatINR(ord.total)}</span>
                   </div>
-                </div>
-                <p className="text-xs text-[#5B685C] dark:text-[#98A89C]">
-                  {ord.items.map((i) => `${i.name} × ${i.quantity}`).join(' · ')}
-                </p>
-                {ord.status === 'confirmed' && (
-                  <button
-                    type="button"
-                    onClick={() => cancelOrder(ord.id)}
-                    className="text-xs font-medium text-rose-600 hover:underline"
-                  >
-                    Cancel order
-                  </button>
-                )}
-              </article>
-            ))
+
+                  <div className="space-y-2 border-t border-[#EDF3EC] dark:border-[#202C24] pt-3">
+                    {ord.items.map((item, idx) => {
+                      const prod = products.find((p) => p.id === item.productId);
+                      const thumb = item.imageUrl || prod?.imageUrl;
+                      return (
+                        <div
+                          key={`${ord.id}-${item.productId}-${idx}`}
+                          className="flex items-center gap-3 text-xs"
+                        >
+                          <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-[#E3ECE1] dark:border-[#25352B]">
+                            <BotanicalVisual
+                              imageUrl={thumb}
+                              visualKey={item.visualKey || prod?.visualKey || 'monstera'}
+                              alt={item.name}
+                              className="h-full w-full"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="font-medium text-[#242824] dark:text-[#EDF3EE] truncate">
+                              {item.name}
+                            </p>
+                            <p className="text-[#617062] dark:text-[#8E9F92] tabular-nums">
+                              {formatINR(item.price)} × {item.quantity}
+                            </p>
+                          </div>
+                          <span className="font-semibold tabular-nums text-[#242824] dark:text-[#EDF3EE]">
+                            {formatINR(item.price * item.quantity)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {canCancel && (
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[#EDF3EC] dark:border-[#202C24] pt-3">
+                      {isConfirming ? (
+                        <>
+                          <span className="text-xs text-[#5B685C] dark:text-[#98A89C]">
+                            Cancel this order?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await cancelOrder(ord.id);
+                              setConfirmCancelId(null);
+                            }}
+                            className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                          >
+                            Yes, cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCancelId(null)}
+                            className="rounded-lg border border-[#D4E0D1] dark:border-[#2B3830] px-3 py-1.5 text-xs font-medium"
+                          >
+                            Keep order
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancelId(ord.id)}
+                          className="text-xs font-medium text-rose-600 hover:underline"
+                        >
+                          Cancel order
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })
           )}
         </div>
       )}

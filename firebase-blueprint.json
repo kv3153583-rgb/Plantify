@@ -60,9 +60,10 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Customer marketplace order.",
+      "description": "Customer marketplace order stored under the customer path and mirrored atomically in /orders for real-time admin management.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "orderNumber": { "type": "string", "maxLength": 40 },
         "items": { "type": "array" },
@@ -71,12 +72,18 @@
         "deliveryFee": { "type": "number" },
         "total": { "type": "number" },
         "paymentMethod": { "type": "string", "enum": ["COD", "UPI", "CARD"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "refunded"] },
         "shippingAddress": { "type": "object" },
-        "status": { "type": "string", "enum": ["confirmed", "preparing", "shipped", "delivered", "cancelled"] },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 20 },
+        "customerEmail": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "preparing", "shipped", "delivered", "cancelled"] },
+        "isRead": { "type": "boolean" },
+        "readAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "orderNumber", "items", "subtotal", "discount", "deliveryFee", "total", "paymentMethod", "shippingAddress", "status", "createdAt", "updatedAt"]
+      "required": ["id", "uid", "orderNumber", "items", "subtotal", "discount", "deliveryFee", "total", "paymentMethod", "paymentStatus", "shippingAddress", "status", "createdAt", "updatedAt"]
     },
     "PlantScan": {
       "title": "PlantScan",
@@ -234,6 +241,10 @@
     "/catalogProducts/{productId}": {
       "schema": { "$ref": "#/entities/CatalogProduct" },
       "description": "Public marketplace catalog overrides and custom listings writable only by administrators."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Central real-time order ledger readable/manageable only by verified administrators and the owning customer."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

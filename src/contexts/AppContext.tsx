@@ -27,6 +27,7 @@ import {
   onSnapshot,
   serverTimestamp,
   Timestamp,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
@@ -48,6 +49,8 @@ import {
   CategoryId,
   GrowthLog,
   Order,
+  OrderPaymentStatus,
+  OrderStatus,
   PlantDiagnosis,
   Product,
   Review,
@@ -175,8 +178,15 @@ interface AppContextValue {
   deleteAddress: (id: string) => Promise<void>;
   setDefaultAddress: (id: string) => Promise<void>;
   orders: Order[];
+  adminOrders: Order[];
+  adminOrdersLoading: boolean;
+  adminOrdersError: string | null;
+  unreadOrderCount: number;
   placeOrder: (paymentMethod: 'COD' | 'UPI' | 'CARD', address: Address) => Promise<Order>;
   cancelOrder: (orderId: string) => Promise<void>;
+  adminUpdateOrderStatus: (order: Order, nextStatus: OrderStatus) => Promise<void>;
+  adminMarkOrderRead: (orderId: string) => Promise<void>;
+  adminMarkAllOrdersRead: () => Promise<void>;
 
   // AI Scans
   scans: PlantDiagnosis[];
@@ -306,6 +316,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [adminOrders, setAdminOrders] = useState<Order[]>([]);
+  const [adminOrdersLoading, setAdminOrdersLoading] = useState(false);
+  const [adminOrdersError, setAdminOrdersError] = useState<string | null>(null);
+  const seenAdminOrderIdsRef = React.useRef<Set<string> | null>(null);
+
+  const unreadOrderCount = useMemo(
+    () => adminOrders.filter((o) => o.isRead === false).length,
+    [adminOrders]
+  );
+
+  const mapOrderDoc = useCallback((id: string, data: Record<string, unknown>): Order => {
+    const rawItems = Array.isArray(data.items) ? data.items : [];
+    const shipping = (data.shippingAddress || {}) as Record<string, unknown>;
+    const rawStatus = typeof data.status === 'string' ? data.status : 'pending';
+    const validStatuses: OrderStatus[] = ['pending', 'confirmed', 'preparing', 'shipped', 'delivered', 'cancelled'];
+    const status: OrderStatus = validStatuses.includes(rawStatus as OrderStatus)
+      ? (rawStatus as OrderStatus)
+      : 'pending';
+    const rawPayStatus = typeof data.paymentStatus === 'string' ? data.paymentStatus : '';
+    const paymentMethod: 'COD' | 'UPI' | 'CARD' =
+      data.paymentMethod === 'UPI' || data.paymentMethod === 'CARD' ? data.paymentMethod : 'COD';
+    const paymentStatus: OrderPaymentStatus =
+      rawPayStatus === 'paid' || rawPayStatus === 'refunded' || rawPayStatus === 'pending'
+        ? rawPayStatus
+        : paymentMethod === 'COD'
+        ? 'pending'
+        : 'paid';
+    return {
+      id,
+      uid: String(data.uid || ''),
+      orderNumber: String(data.orderNumber || id),
+      items: rawItems.map((it) => {
+        const rec = (it || {}) as Record<string, unknown>;
+        return {
+          productId: String(rec.productId || ''),
+          name: String(rec.name || 'Item'),
+          price: Number(rec.price) || 0,
+          quantity: Math.max(1, Number(rec.quantity) || 1),
+          imageUrl: typeof rec.imageUrl === 'string' && rec.imageUrl ? rec.imageUrl : undefined,
+          visualKey: String(rec.visualKey || 'monstera'),
+        };
+      }),
+      subtotal: Number(data.subtotal) || 0,
+      discount: Number(data.discount) || 0,
+      deliveryFee: Number(data.deliveryFee) || 0,
+      total: Number(data.total) || 0,
+      paymentMethod,
+      paymentStatus,
+      shippingAddress: {
+        label: String(shipping.label || 'Home'),
+        fullName: String(shipping.fullName || data.customerName || 'Customer'),
+        phone: String(shipping.phone || data.customerPhone || ''),
+        street: String(shipping.street || ''),
+        city: String(shipping.city || ''),
+        state: String(shipping.state || ''),
+        postalCode: String(shipping.postalCode || ''),
+      },
+      customerName: String(data.customerName || shipping.fullName || 'Customer'),
+      customerPhone: String(data.customerPhone || shipping.phone || ''),
+      customerEmail: typeof data.customerEmail === 'string' ? data.customerEmail : undefined,
+      status,
+      isRead: typeof data.isRead === 'boolean' ? data.isRead : true,
+      readAt: data.readAt ? toIsoString(data.readAt) : undefined,
+      createdAt: toIsoString(data.createdAt),
+      updatedAt: toIsoString(data.updatedAt),
+    };
+  }, []);
 
   const showToast = useCallback((text: string, tone: 'success' | 'info' | 'error' = 'success') => {
     const id = String(Date.now());
@@ -489,6 +566,80 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => writeLocal(STORAGE_KEYS.carePlants, carePlants), [carePlants]);
   useEffect(() => writeLocal(STORAGE_KEYS.notifications, notifications), [notifications]);
 
+  // Real-time customer orders subscription (syncs admin status changes live into Profile > Orders)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const uid = user.uid;
+    const q = query(collection(db, 'users', uid, 'orders'), where('uid', '==', uid), limit(60));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>))
+          .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
+        setOrders(list);
+      },
+      (err) => {
+        console.warn('[PLANTIFY Orders] Real-time customer listener error:', err.message);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user, mapOrderDoc]);
+
+  // Real-time admin orders subscription (strictly gated on verified admin identity)
+  useEffect(() => {
+    const canListenAdminOrders = Boolean(
+      authReady && user && user.emailVerified && (isAdmin || isDefaultAdminEmail(user.email))
+    );
+    if (!canListenAdminOrders) {
+      setAdminOrders([]);
+      setAdminOrdersLoading(false);
+      setAdminOrdersError(null);
+      seenAdminOrderIdsRef.current = null;
+      return;
+    }
+
+    setAdminOrdersLoading(true);
+    setAdminOrdersError(null);
+    const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>));
+        if (seenAdminOrderIdsRef.current === null) {
+          seenAdminOrderIdsRef.current = new Set(list.map((o) => o.id));
+        } else {
+          const freshUnread = list.filter(
+            (o) => o.isRead === false && !seenAdminOrderIdsRef.current!.has(o.id)
+          );
+          if (freshUnread.length > 0) {
+            const latest = freshUnread[0];
+            showToast(
+              freshUnread.length === 1
+                ? `New order #${latest.orderNumber} from ${latest.customerName || 'Customer'}`
+                : `${freshUnread.length} new orders received!`,
+              'info'
+            );
+          }
+          list.forEach((o) => seenAdminOrderIdsRef.current!.add(o.id));
+        }
+        setAdminOrders(list);
+        setAdminOrdersLoading(false);
+        setAdminOrdersError(null);
+      },
+      (err) => {
+        console.error('[PLANTIFY Admin Orders] Listener error:', err);
+        setAdminOrdersError(
+          err.message.includes('permission')
+            ? 'You do not have permission to view store orders. Ensure your admin email is verified and Firestore rules are deployed.'
+            : 'Could not sync live orders right now. Please check your connection and try again.'
+        );
+        setAdminOrdersLoading(false);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user, isAdmin, mapOrderDoc, showToast]);
+
   // Auth listener + hydrate cloud records
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -562,21 +713,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!orderSnap.empty) {
           setOrders(
             orderSnap.docs
-              .map((d) => ({
-                id: d.id,
-                uid: d.data().uid,
-                orderNumber: d.data().orderNumber,
-                items: d.data().items || [],
-                subtotal: Number(d.data().subtotal) || 0,
-                discount: Number(d.data().discount) || 0,
-                deliveryFee: Number(d.data().deliveryFee) || 0,
-                total: Number(d.data().total) || 0,
-                paymentMethod: d.data().paymentMethod || 'COD',
-                shippingAddress: d.data().shippingAddress,
-                status: d.data().status || 'confirmed',
-                createdAt: toIsoString(d.data().createdAt),
-                updatedAt: toIsoString(d.data().updatedAt),
-              }))
+              .map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>))
               .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1))
           );
         }
@@ -1192,123 +1329,281 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [canCloudWrite]
   );
 
-  // Orders
+  // Orders (atomic writeBatch commits to both customer history and central /orders ledger; never clears cart on failure)
   const placeOrder = useCallback(
     async (paymentMethod: 'COD' | 'UPI' | 'CARD', address: Address): Promise<Order> => {
-      const id = sanitizeId(`ord_${Date.now()}`);
+      if (!auth.currentUser) {
+        throw new Error('Please sign in to place an order.');
+      }
+      if (!auth.currentUser.emailVerified) {
+        throw new Error('Please verify your email address before placing an order.');
+      }
+      if (cart.length === 0) {
+        throw new Error('Your cart is empty.');
+      }
+
+      const uid = auth.currentUser.uid;
+      const randomHex = Math.random().toString(36).slice(2, 8);
+      const id = sanitizeId(`ord_${Date.now()}_${randomHex}`);
       const orderNumber = `PLF-${String(Math.floor(100000 + Math.random() * 900000))}`;
       const items = cart
         .map((c) => {
           const p = products.find((pr) => pr.id === c.productId);
           if (!p) return null;
+          const safeImg =
+            typeof p.imageUrl === 'string' &&
+            p.imageUrl.length <= 900 &&
+            (p.imageUrl.startsWith('https://') || (p.imageUrl.startsWith('/') && !p.imageUrl.startsWith('//')))
+              ? p.imageUrl
+              : undefined;
           return {
             productId: p.id,
-            name: p.name,
-            price: p.price,
-            quantity: c.quantity,
-            imageUrl: p.imageUrl,
-            visualKey: p.visualKey,
+            name: p.name.slice(0, 140),
+            price: Math.max(0, Number(p.price) || 0),
+            quantity: Math.max(1, Math.min(50, Math.round(c.quantity))),
+            ...(safeImg ? { imageUrl: safeImg } : {}),
+            visualKey: (p.visualKey || 'monstera').slice(0, 60),
           };
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-      const order: Order = {
-        id,
-        uid: auth.currentUser?.uid || 'local',
-        orderNumber,
-        items,
-        subtotal: cartSubtotal,
-        discount: Math.max(0, cartOriginalTotal - cartSubtotal),
-        deliveryFee: cartDeliveryFee,
-        total: cartTotal,
-        paymentMethod,
-        shippingAddress: {
-          label: address.label,
-          fullName: address.fullName,
-          phone: address.phone,
-          street: address.street,
-          city: address.city,
-          state: address.state,
-          postalCode: address.postalCode,
-        },
-        status: 'confirmed',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-
-      setOrders((prev) => [order, ...prev]);
-
-      if (canCloudWrite() && auth.currentUser) {
-        const uid = auth.currentUser.uid;
-        try {
-          await setDoc(doc(db, 'users', uid, 'orders', id), {
-            uid,
-            orderNumber,
-            items: items.map((i) => ({
-              productId: i.productId,
-              name: i.name,
-              price: i.price,
-              quantity: i.quantity,
-              visualKey: i.visualKey,
-            })),
-            subtotal: order.subtotal,
-            discount: order.discount,
-            deliveryFee: order.deliveryFee,
-            total: order.total,
-            paymentMethod,
-            shippingAddress: order.shippingAddress,
-            status: 'confirmed',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          await setDoc(doc(db, 'users', uid, 'notifications', sanitizeId(`notif_${Date.now()}`)), {
-            uid,
-            title: `Order ${orderNumber} confirmed`,
-            body: `Preparing ${items.length} item(s) for delivery to ${address.city}.`,
-            type: 'order',
-            read: false,
-            createdAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `users/${uid}/orders/${id}`);
-        }
+      if (items.length === 0) {
+        throw new Error('No valid products found in your cart.');
       }
 
+      const shippingAddress = {
+        label: (address.label || 'Home').trim().slice(0, 40),
+        fullName: (address.fullName || '').trim().slice(0, 100),
+        phone: (address.phone || '').trim().slice(0, 20),
+        street: (address.street || '').trim().slice(0, 240),
+        city: (address.city || '').trim().slice(0, 80),
+        state: (address.state || '').trim().slice(0, 80),
+        postalCode: (address.postalCode || '').trim().slice(0, 20),
+      };
+
+      if (
+        !shippingAddress.fullName ||
+        shippingAddress.phone.length < 5 ||
+        shippingAddress.street.length < 3 ||
+        !shippingAddress.city ||
+        !shippingAddress.state ||
+        shippingAddress.postalCode.length < 3
+      ) {
+        throw new Error('Please provide a complete delivery address including phone number and PIN code.');
+      }
+
+      const paymentStatus: OrderPaymentStatus = paymentMethod === 'COD' ? 'pending' : 'paid';
+      const customerEmail = (auth.currentUser.email || '').trim().slice(0, 200);
+      const baseRecord = {
+        id,
+        uid,
+        orderNumber,
+        items,
+        subtotal: Math.max(0, Number(cartSubtotal) || 0),
+        discount: Math.max(0, Number(cartOriginalTotal - cartSubtotal) || 0),
+        deliveryFee: Math.max(0, Number(cartDeliveryFee) || 0),
+        total: Math.max(0, Number(cartTotal) || 0),
+        paymentMethod,
+        paymentStatus,
+        shippingAddress,
+        customerName: shippingAddress.fullName,
+        customerPhone: shippingAddress.phone,
+        customerEmail,
+        status: 'pending' as const,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const notifId = sanitizeId(`notif_${Date.now()}_${randomHex}`);
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', uid, 'orders', id), baseRecord);
+      batch.set(doc(db, 'orders', id), {
+        ...baseRecord,
+        isRead: false,
+      });
+      batch.set(doc(db, 'users', uid, 'notifications', notifId), {
+        uid,
+        title: `Order ${orderNumber} placed`,
+        body: `Received ${items.length} item(s) for delivery to ${shippingAddress.city}.`,
+        type: 'order',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        console.error('[PLANTIFY Checkout] Atomic order commit failed:', err);
+        handleFirestoreError(err, OperationType.CREATE, `orders/${id}`);
+      }
+
+      const nowIso = new Date().toISOString();
+      const order: Order = {
+        id,
+        uid,
+        orderNumber,
+        items,
+        subtotal: baseRecord.subtotal,
+        discount: baseRecord.discount,
+        deliveryFee: baseRecord.deliveryFee,
+        total: baseRecord.total,
+        paymentMethod,
+        paymentStatus,
+        shippingAddress,
+        customerName: shippingAddress.fullName,
+        customerPhone: shippingAddress.phone,
+        customerEmail,
+        status: 'pending',
+        isRead: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setOrders((prev) => (prev.some((o) => o.id === id) ? prev : [order, ...prev]));
       setNotifications((prev) => [
         {
-          id: `notif_${Date.now()}`,
-          title: `Order ${orderNumber} confirmed`,
-          body: `Preparing ${items.length} item(s) for delivery to ${address.city}.`,
+          id: notifId,
+          title: `Order ${orderNumber} placed`,
+          body: `Received ${items.length} item(s) for delivery to ${shippingAddress.city}.`,
           type: 'order',
           read: false,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
         },
         ...prev,
       ]);
 
       await clearCart();
-      showToast(`Order ${orderNumber} placed!`);
+      showToast(`Order ${orderNumber} placed successfully!`);
       return order;
     },
-    [cart, products, cartSubtotal, cartOriginalTotal, cartDeliveryFee, cartTotal, canCloudWrite, clearCart, showToast]
+    [cart, products, cartSubtotal, cartOriginalTotal, cartDeliveryFee, cartTotal, clearCart, showToast]
   );
 
   const cancelOrder = useCallback(
     async (orderId: string) => {
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId && o.status !== 'delivered' ? { ...o, status: 'cancelled', updatedAt: new Date().toISOString() } : o
-        )
-      );
-      if (canCloudWrite() && auth.currentUser) {
-        await updateDoc(doc(db, 'users', auth.currentUser.uid, 'orders', sanitizeId(orderId)), {
-          status: 'cancelled',
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
+      if (!auth.currentUser || !auth.currentUser.emailVerified) {
+        showToast('Please sign in with a verified account to cancel this order.', 'error');
+        return;
       }
-      showToast('Order cancelled.', 'info');
+      const uid = auth.currentUser.uid;
+      const safeId = sanitizeId(orderId);
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', uid, 'orders', safeId), {
+        status: 'cancelled',
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'orders', safeId), {
+        status: 'cancelled',
+        updatedAt: serverTimestamp(),
+      });
+      try {
+        await batch.commit();
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === safeId && o.status !== 'delivered'
+              ? { ...o, status: 'cancelled', updatedAt: new Date().toISOString() }
+              : o
+          )
+        );
+        showToast('Order cancelled.', 'info');
+      } catch (err) {
+        console.error('[PLANTIFY CancelOrder] Failed:', err);
+        showToast('Could not cancel this order. It may already be delivered or processed.', 'error');
+      }
     },
-    [canCloudWrite, showToast]
+    [showToast]
+  );
+
+  const adminUpdateOrderStatus = useCallback(
+    async (order: Order, nextStatus: OrderStatus) => {
+      if (!auth.currentUser || !auth.currentUser.emailVerified || (!isAdmin && !isDefaultAdminEmail(auth.currentUser.email))) {
+        throw new Error('Administrator authentication is required.');
+      }
+      const safeOrderId = sanitizeId(order.id);
+      const safeUid = sanitizeId(order.uid);
+      if (!safeOrderId || !safeUid) {
+        throw new Error('Invalid order record.');
+      }
+
+      let nextPaymentStatus: OrderPaymentStatus = order.paymentStatus || (order.paymentMethod === 'COD' ? 'pending' : 'paid');
+      if (nextStatus === 'delivered' && order.paymentMethod === 'COD') {
+        nextPaymentStatus = 'paid';
+      } else if (nextStatus === 'cancelled' && nextPaymentStatus === 'paid') {
+        nextPaymentStatus = 'refunded';
+      }
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'orders', safeOrderId), {
+        status: nextStatus,
+        paymentStatus: nextPaymentStatus,
+        isRead: true,
+        readAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', safeUid, 'orders', safeOrderId), {
+        status: nextStatus,
+        paymentStatus: nextPaymentStatus,
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+      } catch (err) {
+        console.error('[PLANTIFY Admin Order Status] Update failed:', err);
+        handleFirestoreError(err, OperationType.UPDATE, `orders/${safeOrderId}`);
+      }
+
+      showToast(`Order #${order.orderNumber} marked as ${nextStatus}.`);
+    },
+    [isAdmin, showToast]
+  );
+
+  const adminMarkOrderRead = useCallback(
+    async (orderId: string) => {
+      if (!auth.currentUser || !auth.currentUser.emailVerified || (!isAdmin && !isDefaultAdminEmail(auth.currentUser.email))) {
+        throw new Error('Administrator authentication is required.');
+      }
+      const safeOrderId = sanitizeId(orderId);
+      try {
+        await updateDoc(doc(db, 'orders', safeOrderId), {
+          isRead: true,
+          readAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.error('[PLANTIFY Admin MarkRead] Failed:', err);
+        handleFirestoreError(err, OperationType.UPDATE, `orders/${safeOrderId}`);
+      }
+    },
+    [isAdmin]
+  );
+
+  const adminMarkAllOrdersRead = useCallback(
+    async () => {
+      if (!auth.currentUser || !auth.currentUser.emailVerified || (!isAdmin && !isDefaultAdminEmail(auth.currentUser.email))) {
+        throw new Error('Administrator authentication is required.');
+      }
+      const unread = adminOrders.filter((o) => o.isRead === false);
+      if (unread.length === 0) return;
+
+      const batch = writeBatch(db);
+      unread.slice(0, 100).forEach((o) => {
+        batch.update(doc(db, 'orders', sanitizeId(o.id)), {
+          isRead: true,
+          readAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      try {
+        await batch.commit();
+        showToast(`Marked ${Math.min(unread.length, 100)} order(s) as read.`);
+      } catch (err) {
+        console.error('[PLANTIFY Admin MarkAllRead] Failed:', err);
+        handleFirestoreError(err, OperationType.UPDATE, 'orders');
+      }
+    },
+    [adminOrders, isAdmin, showToast]
   );
 
   // Scans
@@ -1614,8 +1909,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteAddress,
     setDefaultAddress,
     orders,
+    adminOrders,
+    adminOrdersLoading,
+    adminOrdersError,
+    unreadOrderCount,
     placeOrder,
     cancelOrder,
+    adminUpdateOrderStatus,
+    adminMarkOrderRead,
+    adminMarkAllOrdersRead,
     scans,
     saveScan,
     deleteScan,

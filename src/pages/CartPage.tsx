@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Minus,
   Plus,
@@ -8,6 +8,7 @@ import {
   MapPin,
   CreditCard,
   Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { formatINR } from '../data/catalog';
@@ -37,7 +38,9 @@ export const CartPage: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'UPI' | 'CARD'>('COD');
   const [showAddrForm, setShowAddrForm] = useState(addresses.length === 0);
   const [placing, setPlacing] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const submittingRef = useRef(false);
 
   // Quick address form
   const [label, setLabel] = useState('Home');
@@ -75,19 +78,30 @@ export const CartPage: React.FC = () => {
   };
 
   const handlePlaceOrder = async () => {
+    if (submittingRef.current || placing) return;
+    setCheckoutError(null);
     if (!user) {
       openAuthModal('login');
       return;
     }
     if (!activeAddress) {
       setShowAddrForm(true);
+      setCheckoutError('Please add and select a delivery address before placing your order.');
       return;
     }
+    submittingRef.current = true;
     setPlacing(true);
     try {
       const ord = await placeOrder(paymentMethod, activeAddress);
       setConfirmedOrder(ord);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not place your order right now. Your cart has been saved — please try again.';
+      setCheckoutError(msg);
     } finally {
+      submittingRef.current = false;
       setPlacing(false);
     }
   };
@@ -99,13 +113,27 @@ export const CartPage: React.FC = () => {
           <CheckCircle2 className="h-8 w-8" />
         </div>
         <h1 className="font-display text-3xl font-semibold text-[#242824] dark:text-[#EDF3EE]">
-          Order #{confirmedOrder.orderNumber} confirmed
+          Order #{confirmedOrder.orderNumber} placed
         </h1>
         <p className="text-sm text-[#5B685C] dark:text-[#98A89C]">
-          We&apos;re preparing your order ({confirmedOrder.items.length} item{confirmedOrder.items.length === 1 ? '' : 's'}) for delivery to {confirmedOrder.shippingAddress.city} ({confirmedOrder.paymentMethod}).
+          We&apos;ve received your order ({confirmedOrder.items.length} item{confirmedOrder.items.length === 1 ? '' : 's'}) for delivery to {confirmedOrder.shippingAddress.city}. Status is currently <strong className="text-[#174E38] dark:text-[#86C493] capitalize">{confirmedOrder.status}</strong> — you&apos;ll see live updates in your order history.
         </p>
         <div className="rounded-2xl border border-[#E3ECE1] dark:border-[#233028] bg-white dark:bg-[#161E19] p-5 text-left text-sm space-y-2 tabular-nums">
-          <div className="flex justify-between">
+          <div className="flex justify-between text-xs">
+            <span className="text-[#617062]">Order ID</span>
+            <span className="font-mono text-[#4C594D] dark:text-[#A9B9AC]">{confirmedOrder.id}</span>
+          </div>
+          <div className="flex justify-between text-xs">
+            <span className="text-[#617062]">Payment</span>
+            <span className="font-medium">
+              {confirmedOrder.paymentMethod === 'COD' ? 'Cash on Delivery' : confirmedOrder.paymentMethod}
+              {' · '}
+              <span className="capitalize">
+                {confirmedOrder.paymentStatus || (confirmedOrder.paymentMethod === 'COD' ? 'pending' : 'paid')}
+              </span>
+            </span>
+          </div>
+          <div className="flex justify-between border-t border-[#E3ECE1] dark:border-[#233028] pt-2">
             <span className="text-[#617062]">Subtotal</span>
             <span>{formatINR(confirmedOrder.subtotal)}</span>
           </div>
@@ -360,6 +388,16 @@ export const CartPage: React.FC = () => {
               </div>
             </div>
 
+            {checkoutError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{checkoutError}</span>
+              </div>
+            )}
+
             <button
               type="button"
               disabled={placing}
@@ -367,7 +405,11 @@ export const CartPage: React.FC = () => {
               className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#174E38] text-sm font-semibold text-white hover:bg-[#113C2B] disabled:opacity-60"
             >
               {placing && <Loader2 className="h-4 w-4 animate-spin" />}
-              {user ? `Place Order · ${formatINR(cartTotal)}` : 'Sign in to Checkout'}
+              {placing
+                ? 'Placing Order...'
+                : user
+                  ? `Place Order · ${formatINR(cartTotal)}`
+                  : 'Sign in to Checkout'}
             </button>
           </div>
         </div>

@@ -31,6 +31,7 @@ export const Header: React.FC = () => {
     openAuthModal,
     notifications,
     unreadCount,
+    unreadOrderCount,
     markAllNotificationsRead,
   } = useApp();
 
@@ -137,12 +138,20 @@ export const Header: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => navigate('admin')}
-                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 hover:text-[#174E38] dark:hover:text-white transition-colors ${
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:text-[#174E38] dark:hover:text-white transition-colors ${
                       route === 'admin' ? 'text-[#174E38] dark:text-white font-semibold underline underline-offset-4' : ''
                     }`}
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    Admin
+                    <span>Admin</span>
+                    {unreadOrderCount > 0 && (
+                      <span
+                        aria-label={`${unreadOrderCount} new unread orders`}
+                        className="inline-flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white tabular-nums no-underline"
+                      >
+                        {unreadOrderCount > 99 ? '99+' : unreadOrderCount}
+                      </span>
+                    )}
                   </button>
                 )}
               </nav>

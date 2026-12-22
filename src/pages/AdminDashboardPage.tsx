@@ -18,11 +18,13 @@ import {
   PackageX,
   Layers,
   ExternalLink,
+  ShoppingBag,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { AdminCatalogItem, CategoryId, PlantCareInfo } from '../types';
 import { formatINR } from '../data/catalog';
 import { BotanicalVisual } from '../components/BotanicalVisual';
+import { AdminOrdersSection } from '../components/AdminOrdersSection';
 import { isDefaultAdminEmail } from '../lib/firebase';
 
 const CATEGORY_OPTIONS: Array<{ id: CategoryId; label: string }> = [
@@ -219,11 +221,14 @@ export const AdminDashboardPage: React.FC = () => {
     adminDeleteProduct,
     adminRestoreProduct,
     adminResetProduct,
+    adminOrders,
+    unreadOrderCount,
     openProduct,
     navigate,
     showToast,
   } = useApp();
 
+  const [activeTab, setActiveTab] = useState<'orders' | 'products'>('orders');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<CategoryId | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'unavailable' | 'deleted'>('all');
@@ -616,18 +621,58 @@ export const AdminDashboardPage: React.FC = () => {
           </p>
         </div>
 
+        {activeTab === 'products' && (
+          <button
+            type="button"
+            onClick={openAddProduct}
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#174E38] px-5 text-sm font-semibold text-white hover:bg-[#113C2B] shrink-0 self-start sm:self-auto"
+          >
+            <Plus className="h-4.5 w-4.5" />
+            Add New Plant / Item
+          </button>
+        )}
+      </div>
+
+      {/* Top-Level Section Tabs */}
+      <div className="flex gap-2 border-b border-[#E3ECE1] dark:border-[#233028] overflow-x-auto no-scrollbar">
         <button
           type="button"
-          onClick={openAddProduct}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#174E38] px-5 text-sm font-semibold text-white hover:bg-[#113C2B] shrink-0 self-start sm:self-auto"
+          onClick={() => setActiveTab('orders')}
+          className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === 'orders'
+              ? 'border-[#174E38] text-[#174E38] dark:text-[#86C493]'
+              : 'border-transparent text-[#617062] hover:text-[#242824] dark:hover:text-[#EDF3EE]'
+          }`}
         >
-          <Plus className="h-4.5 w-4.5" />
-          Add New Plant / Item
+          <ShoppingBag className="h-4 w-4" />
+          <span>Orders ({adminOrders.length})</span>
+          {unreadOrderCount > 0 && (
+            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-rose-600 px-1.5 text-[11px] font-bold text-white tabular-nums">
+              {unreadOrderCount > 99 ? '99+' : unreadOrderCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('products')}
+          className={`inline-flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === 'products'
+              ? 'border-[#174E38] text-[#174E38] dark:text-[#86C493]'
+              : 'border-transparent text-[#617062] hover:text-[#242824] dark:hover:text-[#EDF3EE]'
+          }`}
+        >
+          <Layers className="h-4 w-4" />
+          <span>Products &amp; Stock ({stats.total})</span>
         </button>
       </div>
 
-      {/* Overview KPI Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {activeTab === 'orders' ? (
+        <AdminOrdersSection />
+      ) : (
+        <>
+          {/* Overview KPI Strip */}
+          <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="rounded-2xl border border-[#E3ECE1] dark:border-[#233028] bg-white dark:bg-[#161E19] p-5">
           <div className="flex items-center gap-2 text-xs font-medium text-[#5B685C] dark:text-[#98A89C]">
             <Layers className="h-4 w-4 text-[#174E38] dark:text-[#86C493]" />
@@ -913,6 +958,8 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* ================== PHOTO MANAGER MODAL ================== */}
       {photoTarget && (

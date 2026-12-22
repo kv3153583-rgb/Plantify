@@ -129,23 +129,62 @@ service cloud.firestore {
         && data.addedAt is timestamp;
     }
 
-    function isValidOrder(data, userId) {
+    function isValidOrderItems(items) {
+      return items is list
+        && items.size() >= 1 && items.size() <= 50
+        && items[0] is map
+        && items[0].keys().hasAll(['productId', 'name', 'price', 'quantity', 'visualKey'])
+        && items[0].keys().hasOnly(['productId', 'name', 'price', 'quantity', 'imageUrl', 'visualKey'])
+        && items[0].productId is string && isValidId(items[0].productId)
+        && items[0].name is string && items[0].name.size() >= 1 && items[0].name.size() <= 140
+        && items[0].price is number && items[0].price >= 0 && items[0].price <= 1000000
+        && items[0].quantity is int && items[0].quantity >= 1 && items[0].quantity <= 50
+        && (!('imageUrl' in items[0]) || (items[0].imageUrl is string && items[0].imageUrl.size() <= 1000));
+    }
+
+    function isValidShippingAddress(addr) {
+      return addr is map
+        && addr.keys().hasAll(['fullName', 'phone', 'street', 'city', 'state', 'postalCode'])
+        && addr.keys().hasOnly(['label', 'fullName', 'phone', 'street', 'city', 'state', 'postalCode'])
+        && addr.fullName is string && addr.fullName.size() >= 1 && addr.fullName.size() <= 100
+        && addr.phone is string && addr.phone.size() >= 5 && addr.phone.size() <= 20
+        && addr.street is string && addr.street.size() >= 3 && addr.street.size() <= 240
+        && addr.city is string && addr.city.size() >= 1 && addr.city.size() <= 80
+        && addr.state is string && addr.state.size() >= 1 && addr.state.size() <= 80
+        && addr.postalCode is string && addr.postalCode.size() >= 3 && addr.postalCode.size() <= 20;
+    }
+
+    function isValidOrderBase(data, userId, orderId) {
       return data.keys().hasAll(['uid', 'orderNumber', 'items', 'subtotal', 'discount', 'deliveryFee', 'total', 'paymentMethod', 'shippingAddress', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'orderNumber', 'items', 'subtotal', 'discount', 'deliveryFee', 'total', 'paymentMethod', 'shippingAddress', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'orderNumber', 'items', 'subtotal', 'discount', 'deliveryFee', 'total', 'paymentMethod', 'paymentStatus', 'shippingAddress', 'customerName', 'customerPhone', 'customerEmail', 'status', 'isRead', 'readAt', 'createdAt', 'updatedAt'])
+        && (!('id' in data) || (data.id == orderId && isValidId(data.id)))
         && data.uid == userId
         && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
-        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
-        && data.items[0] is map
+        && isValidOrderItems(data.items)
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 5000000
         && data.discount is number && data.discount >= 0 && data.discount <= 5000000
         && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 50000
         && data.total is number && data.total >= 0 && data.total <= 5000000
+        && data.total <= data.subtotal + data.deliveryFee + 1
         && data.paymentMethod in ['COD', 'UPI', 'CARD']
-        && data.shippingAddress is map
-        && data.shippingAddress.keys().hasOnly(['label', 'fullName', 'phone', 'street', 'city', 'state', 'postalCode'])
-        && data.status in ['confirmed', 'preparing', 'shipped', 'delivered', 'cancelled']
+        && (!('paymentStatus' in data) || data.paymentStatus in ['pending', 'paid', 'refunded'])
+        && isValidShippingAddress(data.shippingAddress)
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 100))
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 20))
+        && (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 200))
+        && data.status in ['pending', 'confirmed', 'preparing', 'shipped', 'delivered', 'cancelled']
+        && (!('isRead' in data) || data.isRead is bool)
+        && (!('readAt' in data) || data.readAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminStatusTransition(prevStatus, nextStatus) {
+      return nextStatus == prevStatus
+        || (prevStatus == 'pending' && nextStatus in ['confirmed', 'delivered', 'cancelled'])
+        || (prevStatus == 'confirmed' && nextStatus in ['preparing', 'shipped', 'delivered', 'cancelled'])
+        || (prevStatus == 'preparing' && nextStatus in ['shipped', 'delivered', 'cancelled'])
+        || (prevStatus == 'shipped' && nextStatus in ['delivered', 'cancelled']);
     }
 
     function isValidPlantScan(data, userId) {
@@ -269,23 +308,31 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(productId) && isVerifiedOwner(userId);
       }
 
-      // Orders (immutable financial totals, terminal status locking)
+      // Orders (immutable financial totals, atomic mirror with /orders, owner + admin RBAC)
       match /orders/{orderId} {
-        allow get: if isValidId(userId) && isValidId(orderId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(orderId) && (isOwner(userId) || isAdmin());
+        allow list: if isAdmin() || (isOwner(userId) && resource.data.uid == request.auth.uid);
         allow create: if isValidId(userId) && isValidId(orderId) && isVerifiedOwner(userId)
-          && isValidOrder(incoming(), userId)
-          && incoming().status == 'confirmed'
+          && isValidOrderBase(incoming(), userId, orderId)
+          && incoming().status == 'pending'
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(orderId) && isVerifiedOwner(userId)
-          && isValidOrder(incoming(), userId)
-          && !(existing().status in ['delivered', 'cancelled'])
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/orders/$(orderId));
+        allow update: if isValidId(userId) && isValidId(orderId)
+          && isValidOrderBase(incoming(), existing().uid, orderId)
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
-          && incoming().status == 'cancelled'
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          && (
+            (isAdmin()
+              && isValidAdminStatusTransition(existing().status, incoming().status)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt']))
+            || (isVerifiedOwner(userId)
+              && existing().status in ['pending', 'confirmed']
+              && incoming().status == 'cancelled'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+        allow delete: if false;
       }
 
       // AI Plant Doctor Scan History
@@ -353,6 +400,38 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // Central Order Ledger (PII strictly owner + verified administrator only; permanent history)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(orderId) && isVerified()
+        && isValidOrderBase(incoming(), request.auth.uid, orderId)
+        && incoming().id == orderId
+        && incoming().status == 'pending'
+        && incoming().isRead == false
+        && !('readAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/orders/$(orderId));
+      allow update: if isValidId(orderId)
+        && isValidOrderBase(incoming(), existing().uid, orderId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin()
+            && isValidAdminStatusTransition(existing().status, incoming().status)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'isRead', 'readAt', 'updatedAt']))
+          || (isVerified()
+            && existing().uid == request.auth.uid
+            && existing().status in ['pending', 'confirmed']
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if false;
     }
 
     // Administrator Records (owner read-only; zero client writes)

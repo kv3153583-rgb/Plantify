@@ -99,6 +99,16 @@ export interface OrderItem {
   visualKey: string;
 }
 
+export type OrderStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'preparing'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export type OrderPaymentStatus = 'pending' | 'paid' | 'refunded';
+
 export interface Order {
   id: string;
   uid: string;
@@ -109,8 +119,14 @@ export interface Order {
   deliveryFee: number;
   total: number;
   paymentMethod: 'COD' | 'UPI' | 'CARD';
+  paymentStatus: OrderPaymentStatus;
   shippingAddress: Omit<Address, 'id' | 'uid' | 'isDefault' | 'createdAt'>;
-  status: 'confirmed' | 'preparing' | 'shipped' | 'delivered' | 'cancelled';
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  status: OrderStatus;
+  isRead?: boolean;
+  readAt?: string;
   createdAt: string;
   updatedAt?: string;
 }

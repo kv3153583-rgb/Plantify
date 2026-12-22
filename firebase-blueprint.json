@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer profile information including delivery preference and theme.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 2000 },
+        "defaultLocation": { "type": "string", "maxLength": 120 },
+        "themePreference": { "type": "string", "enum": ["light", "dark"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "defaultLocation", "themePreference", "createdAt", "updatedAt"]
+    },
+    "Address": {
+      "title": "Address",
+      "description": "Customer shipping address stored under their private user path.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "street": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "postalCode": { "type": "string", "maxLength": 20 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "label", "fullName", "phone", "street", "city", "state", "postalCode", "isDefault", "createdAt"]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Shopping cart item tied to a product ID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quantity": { "type": "integer" },
+        "addedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "productId", "quantity", "addedAt", "updatedAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Customer wishlist bookmark for a product.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "productId", "addedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer marketplace order.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["COD", "UPI", "CARD"] },
+        "shippingAddress": { "type": "object" },
+        "status": { "type": "string", "enum": ["confirmed", "preparing", "shipped", "delivered", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orderNumber", "items", "subtotal", "discount", "deliveryFee", "total", "paymentMethod", "shippingAddress", "status", "createdAt", "updatedAt"]
+    },
+    "PlantScan": {
+      "title": "PlantScan",
+      "description": "Saved AI Plant Doctor diagnostic result.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "identifiedPlant": { "type": "string", "maxLength": 160 },
+        "scientificName": { "type": "string", "maxLength": 160 },
+        "isClear": { "type": "boolean" },
+        "isHealthy": { "type": "boolean" },
+        "possibleDisease": { "type": "string", "maxLength": 200 },
+        "confidenceScore": { "type": "number" },
+        "symptoms": { "type": "array" },
+        "possibleCauses": { "type": "array" },
+        "treatment": { "type": "array" },
+        "prevention": { "type": "array" },
+        "matchedProductIds": { "type": "array" },
+        "disclaimer": { "type": "string", "maxLength": 500 },
+        "thumbnailDataUrl": { "type": "string", "maxLength": 120000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "identifiedPlant", "isClear", "isHealthy", "possibleDisease", "confidenceScore", "symptoms", "treatment", "prevention", "disclaimer", "createdAt"]
+    },
+    "CarePlant": {
+      "title": "CarePlant",
+      "description": "User's personal plant tracked in the Plant Care Assistant.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nickname": { "type": "string", "maxLength": 80 },
+        "species": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 80 },
+        "imageThumb": { "type": "string", "maxLength": 120000 },
+        "wateringIntervalDays": { "type": "integer" },
+        "fertilizerIntervalDays": { "type": "integer" },
+        "lastWateredDate": { "type": "string", "maxLength": 30 },
+        "lastFertilizedDate": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "growthLogs": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nickname", "species", "location", "wateringIntervalDays", "fertilizerIntervalDays", "lastWateredDate", "lastFertilizedDate", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app care reminder or order notification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 320 },
+        "type": { "type": "string", "enum": ["order", "care", "system"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "body", "type", "read", "createdAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Public customer product review.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "integer" },
+        "title": { "type": "string", "maxLength": 120 },
+        "comment": { "type": "string", "maxLength": 1200 },
+        "verifiedPurchase": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "productId", "authorName", "rating", "title", "comment", "verifiedPurchase", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private customer profile."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/Address" },
+      "description": "Saved shipping addresses owned by user."
+    },
+    "/users/{userId}/cart/{productId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "Cart items synced across web and mobile."
+    },
+    "/users/{userId}/wishlist/{productId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Saved wishlist items."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Order records and history."
+    },
+    "/users/{userId}/scans/{scanId}": {
+      "schema": { "$ref": "#/entities/PlantScan" },
+      "description": "AI Plant Doctor scan history."
+    },
+    "/users/{userId}/carePlants/{plantId}": {
+      "schema": { "$ref": "#/entities/CarePlant" },
+      "description": "Personal plants in Plant Care Assistant."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User notifications and reminders."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Public product reviews."
+    }
+  }
+}

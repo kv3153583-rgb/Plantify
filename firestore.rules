@@ -1,0 +1,299 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'defaultLocation', 'themePreference', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'defaultLocation', 'themePreference', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2000))
+        && data.defaultLocation is string && data.defaultLocation.size() <= 120
+        && data.themePreference in ['light', 'dark']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAddress(data, userId) {
+      return data.keys().hasAll(['uid', 'label', 'fullName', 'phone', 'street', 'city', 'state', 'postalCode', 'isDefault', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'label', 'fullName', 'phone', 'street', 'city', 'state', 'postalCode', 'isDefault', 'createdAt'])
+        && data.uid == userId
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 40
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 20
+        && data.street is string && data.street.size() >= 3 && data.street.size() <= 240
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.state is string && data.state.size() >= 1 && data.state.size() <= 80
+        && data.postalCode is string && data.postalCode.size() >= 3 && data.postalCode.size() <= 20
+        && data.isDefault is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCartItem(data, userId, productId) {
+      return data.keys().hasAll(['uid', 'productId', 'quantity', 'addedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'productId', 'quantity', 'addedAt', 'updatedAt'])
+        && data.uid == userId
+        && data.productId == productId
+        && isValidId(data.productId)
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 50
+        && data.addedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWishlistItem(data, userId, productId) {
+      return data.keys().hasAll(['uid', 'productId', 'addedAt'])
+        && data.keys().hasOnly(['uid', 'productId', 'addedAt'])
+        && data.uid == userId
+        && data.productId == productId
+        && isValidId(data.productId)
+        && data.addedAt is timestamp;
+    }
+
+    function isValidOrder(data, userId) {
+      return data.keys().hasAll(['uid', 'orderNumber', 'items', 'subtotal', 'discount', 'deliveryFee', 'total', 'paymentMethod', 'shippingAddress', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'orderNumber', 'items', 'subtotal', 'discount', 'deliveryFee', 'total', 'paymentMethod', 'shippingAddress', 'status', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+        && data.items[0] is map
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 5000000
+        && data.discount is number && data.discount >= 0 && data.discount <= 5000000
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 50000
+        && data.total is number && data.total >= 0 && data.total <= 5000000
+        && data.paymentMethod in ['COD', 'UPI', 'CARD']
+        && data.shippingAddress is map
+        && data.shippingAddress.keys().hasOnly(['label', 'fullName', 'phone', 'street', 'city', 'state', 'postalCode'])
+        && data.status in ['confirmed', 'preparing', 'shipped', 'delivered', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlantScan(data, userId) {
+      return data.keys().hasAll(['uid', 'identifiedPlant', 'isClear', 'isHealthy', 'possibleDisease', 'confidenceScore', 'symptoms', 'treatment', 'prevention', 'disclaimer', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'identifiedPlant', 'scientificName', 'isClear', 'isHealthy', 'possibleDisease', 'confidenceScore', 'symptoms', 'possibleCauses', 'treatment', 'prevention', 'matchedProductIds', 'disclaimer', 'thumbnailDataUrl', 'createdAt'])
+        && data.uid == userId
+        && data.identifiedPlant is string && data.identifiedPlant.size() <= 160
+        && (!('scientificName' in data) || (data.scientificName is string && data.scientificName.size() <= 160))
+        && data.isClear is bool
+        && data.isHealthy is bool
+        && data.possibleDisease is string && data.possibleDisease.size() <= 200
+        && data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100
+        && data.symptoms is list && data.symptoms.size() <= 15
+        && (data.symptoms.size() == 0 || data.symptoms[0] is string)
+        && (!('possibleCauses' in data) || (data.possibleCauses is list && data.possibleCauses.size() <= 15))
+        && data.treatment is list && data.treatment.size() <= 15
+        && (data.treatment.size() == 0 || data.treatment[0] is string)
+        && data.prevention is list && data.prevention.size() <= 15
+        && (data.prevention.size() == 0 || data.prevention[0] is string)
+        && (!('matchedProductIds' in data) || (data.matchedProductIds is list && data.matchedProductIds.size() <= 10))
+        && data.disclaimer is string && data.disclaimer.size() <= 500
+        && (!('thumbnailDataUrl' in data) || (data.thumbnailDataUrl is string && data.thumbnailDataUrl.size() <= 120000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCarePlant(data, userId) {
+      return data.keys().hasAll(['uid', 'nickname', 'species', 'location', 'wateringIntervalDays', 'fertilizerIntervalDays', 'lastWateredDate', 'lastFertilizedDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'nickname', 'species', 'location', 'imageThumb', 'wateringIntervalDays', 'fertilizerIntervalDays', 'lastWateredDate', 'lastFertilizedDate', 'notes', 'growthLogs', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 80
+        && data.species is string && data.species.size() >= 1 && data.species.size() <= 120
+        && data.location is string && data.location.size() <= 80
+        && (!('imageThumb' in data) || (data.imageThumb is string && data.imageThumb.size() <= 120000))
+        && data.wateringIntervalDays is int && data.wateringIntervalDays >= 1 && data.wateringIntervalDays <= 90
+        && data.fertilizerIntervalDays is int && data.fertilizerIntervalDays >= 7 && data.fertilizerIntervalDays <= 365
+        && data.lastWateredDate is string && data.lastWateredDate.size() <= 30
+        && data.lastFertilizedDate is string && data.lastFertilizedDate.size() <= 30
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 800))
+        && (!('growthLogs' in data) || (data.growthLogs is list && data.growthLogs.size() <= 30))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, userId) {
+      return data.keys().hasAll(['uid', 'title', 'body', 'type', 'read', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'title', 'body', 'type', 'read', 'createdAt'])
+        && data.uid == userId
+        && data.title is string && data.title.size() <= 120
+        && data.body is string && data.body.size() <= 320
+        && data.type in ['order', 'care', 'system']
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['uid', 'productId', 'authorName', 'rating', 'title', 'comment', 'verifiedPurchase', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'productId', 'authorName', 'rating', 'title', 'comment', 'verifiedPurchase', 'createdAt'])
+        && data.uid == request.auth.uid
+        && isValidId(data.productId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.comment is string && data.comment.size() >= 5 && data.comment.size() <= 1200
+        && data.verifiedPurchase is bool
+        && data.createdAt is timestamp;
+    }
+
+    // Users Collection (PII strictly owner-only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'defaultLocation', 'themePreference', 'updatedAt']);
+
+      // Saved Addresses
+      match /addresses/{addressId} {
+        allow get: if isValidId(userId) && isValidId(addressId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(addressId) && isVerifiedOwner(userId)
+          && isValidAddress(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(addressId) && isVerifiedOwner(userId)
+          && isValidAddress(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'fullName', 'phone', 'street', 'city', 'state', 'postalCode', 'isDefault']);
+        allow delete: if isValidId(userId) && isValidId(addressId) && isVerifiedOwner(userId);
+      }
+
+      // Synced Cart
+      match /cart/{productId} {
+        allow get: if isValidId(userId) && isValidId(productId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(productId) && isVerifiedOwner(userId)
+          && isValidCartItem(incoming(), userId, productId)
+          && incoming().addedAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(productId) && isVerifiedOwner(userId)
+          && isValidCartItem(incoming(), userId, productId)
+          && incoming().uid == existing().uid
+          && incoming().addedAt == existing().addedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(productId) && isVerifiedOwner(userId);
+      }
+
+      // Synced Wishlist
+      match /wishlist/{productId} {
+        allow get: if isValidId(userId) && isValidId(productId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(productId) && isVerifiedOwner(userId)
+          && isValidWishlistItem(incoming(), userId, productId)
+          && incoming().addedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(productId) && isVerifiedOwner(userId);
+      }
+
+      // Orders (immutable financial totals, terminal status locking)
+      match /orders/{orderId} {
+        allow get: if isValidId(userId) && isValidId(orderId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(orderId) && isVerifiedOwner(userId)
+          && isValidOrder(incoming(), userId)
+          && incoming().status == 'confirmed'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(orderId) && isVerifiedOwner(userId)
+          && isValidOrder(incoming(), userId)
+          && !(existing().status in ['delivered', 'cancelled'])
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().status == 'cancelled'
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      }
+
+      // AI Plant Doctor Scan History
+      match /scans/{scanId} {
+        allow get: if isValidId(userId) && isValidId(scanId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(scanId) && isVerifiedOwner(userId)
+          && isValidPlantScan(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(scanId) && isVerifiedOwner(userId);
+      }
+
+      // Personal Plant Care Collection
+      match /carePlants/{plantId} {
+        allow get: if isValidId(userId) && isValidId(plantId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(plantId) && isVerifiedOwner(userId)
+          && isValidCarePlant(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(plantId) && isVerifiedOwner(userId)
+          && isValidCarePlant(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'species', 'location', 'imageThumb', 'wateringIntervalDays', 'fertilizerIntervalDays', 'lastWateredDate', 'lastFertilizedDate', 'notes', 'growthLogs', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(plantId) && isVerifiedOwner(userId);
+      }
+
+      // In-App Notifications
+      match /notifications/{notifId} {
+        allow get: if isValidId(userId) && isValidId(notifId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(notifId) && isVerifiedOwner(userId)
+          && isValidNotification(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(notifId) && isVerifiedOwner(userId)
+          && isValidNotification(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isValidId(userId) && isValidId(notifId) && isVerifiedOwner(userId);
+      }
+    }
+
+    // Public Product Reviews
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if resource.data.productId is string;
+      allow create: if isValidId(reviewId) && isVerified()
+        && isValidReview(incoming())
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(reviewId) && isVerified() && existing().uid == request.auth.uid;
+    }
+  }
+}

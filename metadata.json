@@ -1,0 +1,6 @@
+{
+  "name": "PLANTIFY",
+  "description": "Everything Your Plants Need — An AI-powered botanical marketplace with live plants, seeds, fertilizers, plant medicines, planters, tools, AI Plant Doctor, smart search, and personal plant care assistant.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

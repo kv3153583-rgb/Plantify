@@ -19,6 +19,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { ChatMessage, PlantDiagnosis } from '../types';
 import { ProductCard } from '../components/ProductCard';
+import { fetchJson } from '../lib/apiClient';
 
 const CHAT_STORAGE_KEY = 'plantify_ai_chat_v1';
 
@@ -66,7 +67,7 @@ function writeSavedChat(messages: ChatMessage[]) {
 }
 
 async function compressImage(dataUrl: string, maxWidth = 720, quality = 0.72): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
       const scale = Math.min(1, maxWidth / img.width);
@@ -78,16 +79,20 @@ async function compressImage(dataUrl: string, maxWidth = 720, quality = 0.72): P
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         resolve(canvas.toDataURL('image/jpeg', quality));
       } else {
-        resolve(dataUrl);
+        reject(new Error('Could not process this image in your browser.'));
       }
     };
-    img.onerror = () => resolve(dataUrl);
+    img.onerror = () => reject(new Error('Invalid image format. Please select a valid JPEG, PNG, or WebP photograph.'));
     img.src = dataUrl;
   });
 }
 
 async function compressToThumbnail(dataUrl: string, maxWidth = 320, quality = 0.65): Promise<string> {
-  return compressImage(dataUrl, maxWidth, quality);
+  try {
+    return await compressImage(dataUrl, maxWidth, quality);
+  } catch {
+    return '';
+  }
 }
 
 /** Safe React text formatter supporting paragraphs and "- " bullet lines (no raw HTML injection). */
@@ -233,16 +238,31 @@ export const PlantDoctorPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
+    if (!file.type.startsWith('image/')) {
+      showToast('Invalid image format. Please select a JPEG, PNG, or WebP photograph.', 'error');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('Image is too large. Please choose a photo under 10 MB.', 'error');
+      return;
+    }
     const reader = new FileReader();
+    reader.onerror = () => {
+      showToast('Could not read the selected image file.', 'error');
+    };
     reader.onload = async () => {
       const rawUrl = String(reader.result || '');
       if (!rawUrl.startsWith('data:image/')) {
-        showToast('Please select a valid image file.', 'error');
+        showToast('Invalid image format. Please select a valid image file.', 'error');
         return;
       }
-      const compressed = await compressImage(rawUrl, 720, 0.72);
-      setChatImageUrl(compressed);
-      setChatImageMime('image/jpeg');
+      try {
+        const compressed = await compressImage(rawUrl, 720, 0.72);
+        setChatImageUrl(compressed);
+        setChatImageMime('image/jpeg');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Invalid image file.', 'error');
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -262,30 +282,39 @@ export const PlantDoctorPage: React.FC = () => {
           mimeType: m.mimeType || 'image/jpeg',
         }));
 
-      const resp = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: cleanHistory,
-          catalog: products.map((p) => ({
-            id: p.id,
-            name: p.name,
-            category: p.category,
-            subCategory: p.subCategory,
-            price: p.price,
-            inStock: p.inStock,
-          })),
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || 'Unable to get a response right now.');
+      const data = await fetchJson<{
+        reply?: string;
+        identifiedPlant?: string;
+        isUnclearImage?: boolean;
+        matchedProductIds?: string[];
+        suggestedFollowUps?: string[];
+      }>(
+        '/api/ai/chat',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            messages: cleanHistory,
+            catalog: products.map((p) => ({
+              id: p.id,
+              name: p.name,
+              category: p.category,
+              subCategory: p.subCategory,
+              price: p.price,
+              inStock: p.inStock,
+            })),
+          }),
+        },
+        45000
+      );
+
+      if (typeof data.reply !== 'string' || !data.reply.trim()) {
+        throw new Error('AI service returned an empty answer. Please try again.');
       }
 
       const assistantMsg: ChatMessage = {
         id: `ai_${Date.now()}`,
         role: 'assistant',
-        text: data.reply,
+        text: data.reply.trim(),
         identifiedPlant: data.identifiedPlant,
         isUnclearImage: Boolean(data.isUnclearImage),
         matchedProductIds: Array.isArray(data.matchedProductIds) ? data.matchedProductIds : [],
@@ -417,25 +446,30 @@ export const PlantDoctorPage: React.FC = () => {
     setAnalyzing(true);
     setError('');
     try {
-      const resp = await fetch('/api/ai/plant-doctor', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: previewUrl,
-          mimeType,
-          question: question.trim(),
-          catalog: products.map((p) => ({
-            id: p.id,
-            name: p.name,
-            category: p.category,
-            subCategory: p.subCategory,
-            price: p.price,
-            inStock: p.inStock,
-          })),
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'Analysis failed.');
+      const data = await fetchJson<PlantDiagnosis>(
+        '/api/ai/plant-doctor',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            imageBase64: previewUrl,
+            mimeType,
+            question: question.trim(),
+            catalog: products.map((p) => ({
+              id: p.id,
+              name: p.name,
+              category: p.category,
+              subCategory: p.subCategory,
+              price: p.price,
+              inStock: p.inStock,
+            })),
+          }),
+        },
+        45000
+      );
+
+      if (typeof data.isClear !== 'boolean' || !data.identifiedPlant) {
+        throw new Error('The AI service returned an incomplete diagnosis. Please try again.');
+      }
 
       const thumb = await compressToThumbnail(previewUrl);
       const diagnosis: PlantDiagnosis = {

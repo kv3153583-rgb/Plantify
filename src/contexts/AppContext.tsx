@@ -33,7 +33,9 @@ import {
   testConnection,
   handleFirestoreError,
   OperationType,
+  isDefaultAdminEmail,
 } from '../lib/firebase';
+import { fetchJson } from '../lib/apiClient';
 import {
   Address,
   AdminCatalogItem,
@@ -454,19 +456,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAdminStatusChecked(true);
       return;
     }
+    const verifiedDefaultAdmin = Boolean(isDefaultAdminEmail(fbUser.email) && fbUser.emailVerified);
+    if (verifiedDefaultAdmin) {
+      setIsAdmin(true);
+    }
     try {
       const token = await fbUser.getIdToken();
-      const resp = await fetch('/api/admin/status', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!resp.ok) {
-        setIsAdmin(false);
-      } else {
-        const data = await resp.json();
-        setIsAdmin(Boolean(data.isAdmin));
-      }
+      const data = await fetchJson<{ isAdmin?: boolean }>(
+        '/api/admin/status',
+        { headers: { Authorization: `Bearer ${token}` } },
+        15000
+      );
+      setIsAdmin(Boolean(data.isAdmin || verifiedDefaultAdmin));
     } catch {
-      setIsAdmin(false);
+      setIsAdmin(verifiedDefaultAdmin);
     } finally {
       setAdminStatusChecked(true);
     }
@@ -810,23 +813,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const token = await auth.currentUser.getIdToken(true);
       const safeId = sanitizeId(item.id);
-      const valResp = await fetch('/api/admin/validate-product', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const valData = await fetchJson<{ sanitized: Record<string, unknown> }>(
+        '/api/admin/validate-product',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            action: 'save',
+            ...item,
+            id: safeId,
+            imageUrl: item.imageUrl ?? '',
+          }),
         },
-        body: JSON.stringify({
-          action: 'save',
-          ...item,
-          id: safeId,
-          imageUrl: item.imageUrl ?? '',
-        }),
-      });
-      const valData = await valResp.json();
-      if (!valResp.ok) {
-        throw new Error(valData.error || 'Server rejected product update.');
-      }
+        20000
+      );
 
       const clean = valData.sanitized as Record<string, unknown>;
       const seedExists = PRODUCTS.some((p) => p.id === safeId);
@@ -875,18 +875,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const token = await auth.currentUser.getIdToken(true);
       const safeId = sanitizeId(productId);
-      const valResp = await fetch('/api/admin/validate-product', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      await fetchJson(
+        '/api/admin/validate-product',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ action: 'delete', id: safeId }),
         },
-        body: JSON.stringify({ action: 'delete', id: safeId }),
-      });
-      const valData = await valResp.json();
-      if (!valResp.ok) {
-        throw new Error(valData.error || 'Server rejected delete request.');
-      }
+        15000
+      );
 
       const seed = PRODUCTS.find((p) => p.id === safeId);
       try {
@@ -928,18 +925,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const token = await auth.currentUser.getIdToken(true);
       const safeId = sanitizeId(productId);
-      const valResp = await fetch('/api/admin/validate-product', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      await fetchJson(
+        '/api/admin/validate-product',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ action: 'reset', id: safeId }),
         },
-        body: JSON.stringify({ action: 'reset', id: safeId }),
-      });
-      if (!valResp.ok) {
-        const valData = await valResp.json();
-        throw new Error(valData.error || 'Server rejected restore request.');
-      }
+        15000
+      );
       try {
         await deleteDoc(doc(db, 'catalogProducts', safeId));
       } catch (err) {

@@ -15,6 +15,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { SmartSearchBar } from './SmartSearchBar';
+import { isDefaultAdminEmail } from '../lib/firebase';
 
 export const Header: React.FC = () => {
   const {
@@ -132,7 +133,7 @@ export const Header: React.FC = () => {
                 >
                   My Plants
                 </button>
-                {isAdmin && (
+                {(isAdmin || isDefaultAdminEmail(user?.email)) && (
                   <button
                     type="button"
                     onClick={() => navigate('admin')}

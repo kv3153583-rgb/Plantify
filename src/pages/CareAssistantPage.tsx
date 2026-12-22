@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { CarePlant } from '../types';
+import { fetchJson } from '../lib/apiClient';
 
 function daysBetween(fromIsoDate: string, toDate = new Date()): number {
   const from = new Date(`${fromIsoDate}T00:00:00`);
@@ -154,9 +155,15 @@ export const CareAssistantPage: React.FC = () => {
     setAdvicePlantId(plant.id);
     setAdviceLoading(true);
     try {
-      const resp = await fetch('/api/ai/care-advice', {
+      const data = await fetchJson<{
+        summary: string;
+        wateringTip: string;
+        lightTip: string;
+        fertilizerTip: string;
+        watchOutFor: string;
+        recommendedWateringDays: number;
+      }>('/api/ai/care-advice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           nickname: plant.nickname,
           species: plant.species,
@@ -164,9 +171,7 @@ export const CareAssistantPage: React.FC = () => {
           wateringIntervalDays: plant.wateringIntervalDays,
           notes: plant.notes,
         }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'Could not fetch advice.');
+      }, 35000);
       setAdviceMap((prev) => ({ ...prev, [plant.id]: data }));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to fetch care instructions.', 'error');

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { POPULAR_SEARCHES } from '../data/catalog';
+import { fetchJson } from '../lib/apiClient';
 
 interface SmartSearchBarProps {
   compact?: boolean;
@@ -119,9 +120,16 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
 
     setLoading(true);
     try {
-      const resp = await fetch('/api/ai/smart-search', {
+      const data = await fetchJson<{
+        intent?: 'shopping' | 'gardening_advice' | 'hybrid';
+        assistantMessage?: string;
+        gardeningTip?: string;
+        matchedProductIds?: string[];
+        suggestedCategory?: string;
+        maxPriceDetected?: number;
+        suggestedFollowUps?: string[];
+      }>('/api/ai/smart-search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           query: text,
           catalog: products.map((p) => ({
@@ -134,9 +142,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
             scientificName: p.plantInfo?.scientificName,
           })),
         }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'AI search unavailable');
+      }, 35000);
 
       setSearchResult({
         query: text,
@@ -218,9 +224,13 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
       setLoading(true);
       setOpen(false);
       try {
-        const resp = await fetch('/api/ai/camera-search', {
+        const data = await fetchJson<{
+          identifiedItem?: string;
+          confidenceScore?: number;
+          summary?: string;
+          matchedProductIds?: string[];
+        }>('/api/ai/camera-search', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             imageBase64: dataUrl,
             mimeType: file.type || 'image/jpeg',
@@ -232,9 +242,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
               price: p.price,
             })),
           }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || 'Camera search failed');
+        }, 45000);
 
         setSearchResult({
           query: `Visual match: ${data.identifiedItem || 'Uploaded plant'}`,

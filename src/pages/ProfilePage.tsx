@@ -20,6 +20,7 @@ import { useApp } from '../contexts/AppContext';
 import { formatINR } from '../data/catalog';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ProductCard } from '../components/ProductCard';
+import { isDefaultAdminEmail } from '../lib/firebase';
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -132,7 +133,7 @@ export const ProfilePage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {isAdmin && (
+          {(isAdmin || isDefaultAdminEmail(user?.email)) && (
             <button
               type="button"
               onClick={() => navigate('admin')}

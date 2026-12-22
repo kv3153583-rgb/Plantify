@@ -77,3 +77,10 @@ export async function testConnection(): Promise<boolean> {
 export function isFirebaseAuthVerified(): boolean {
   return Boolean(auth.currentUser && auth.currentUser.emailVerified);
 }
+
+export const DEFAULT_ADMIN_EMAIL = 'krish9317620091@gmail.com';
+
+export function isDefaultAdminEmail(email?: string | null): boolean {
+  return Boolean(email && email.trim().toLowerCase() === DEFAULT_ADMIN_EMAIL);
+}
+

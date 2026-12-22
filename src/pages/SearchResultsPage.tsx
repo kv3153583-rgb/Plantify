@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Sparkles, Camera, Mic, Search, ArrowLeft, Loader2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { ProductCard } from '../components/ProductCard';
+import { fetchJson } from '../lib/apiClient';
 
 export const SearchResultsPage: React.FC = () => {
   const { searchResult, setSearchResult, products, navigate, addRecentSearch, showToast } = useApp();
@@ -24,9 +25,16 @@ export const SearchResultsPage: React.FC = () => {
     setLoadingFollowUp(true);
     addRecentSearch(question);
     try {
-      const resp = await fetch('/api/ai/smart-search', {
+      const data = await fetchJson<{
+        intent?: 'shopping' | 'gardening_advice' | 'hybrid';
+        assistantMessage?: string;
+        gardeningTip?: string;
+        matchedProductIds?: string[];
+        suggestedCategory?: string;
+        maxPriceDetected?: number;
+        suggestedFollowUps?: string[];
+      }>('/api/ai/smart-search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           query: question,
           catalog: products.map((p) => ({
@@ -38,9 +46,7 @@ export const SearchResultsPage: React.FC = () => {
             tags: p.tags,
           })),
         }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'AI search unavailable');
+      }, 35000);
       setSearchResult({
         query: question,
         mode: 'ai',

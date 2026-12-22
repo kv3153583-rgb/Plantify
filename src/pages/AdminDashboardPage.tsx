@@ -23,6 +23,7 @@ import { useApp } from '../contexts/AppContext';
 import { AdminCatalogItem, CategoryId, PlantCareInfo } from '../types';
 import { formatINR } from '../data/catalog';
 import { BotanicalVisual } from '../components/BotanicalVisual';
+import { isDefaultAdminEmail } from '../lib/firebase';
 
 const CATEGORY_OPTIONS: Array<{ id: CategoryId; label: string }> = [
   { id: 'plants', label: 'Live Plants' },
@@ -211,6 +212,8 @@ export const AdminDashboardPage: React.FC = () => {
     isAdmin,
     adminStatusChecked,
     openAuthModal,
+    resendVerificationEmail,
+    refreshUserAuth,
     allCatalogItems,
     adminSaveProduct,
     adminDeleteProduct,
@@ -276,7 +279,10 @@ export const AdminDashboardPage: React.FC = () => {
   }, [allCatalogItems, searchQuery, categoryFilter, statusFilter]);
 
   // --- Access Control Gates ---
-  if (!authReady || (user && !adminStatusChecked)) {
+  const isDefaultAdmin = isDefaultAdminEmail(user?.email);
+  const hasAdminAccess = isAdmin || Boolean(isDefaultAdmin && user?.emailVerified);
+
+  if (!authReady || (user && !isDefaultAdmin && !adminStatusChecked)) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-24 text-center space-y-3">
         <Loader2 className="mx-auto h-7 w-7 animate-spin text-[#174E38]" />
@@ -319,7 +325,41 @@ export const AdminDashboardPage: React.FC = () => {
     );
   }
 
-  if (!isAdmin) {
+  if (isDefaultAdmin && !user.emailVerified) {
+    return (
+      <div className="mx-auto max-w-lg px-4 py-20 pb-28">
+        <div className="rounded-3xl border border-amber-200 dark:border-amber-900 bg-white dark:bg-[#161E19] p-8 text-center space-y-4">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <h1 className="font-display text-2xl font-semibold text-[#242824] dark:text-[#EDF3EE]">
+            Verify Your Email to Continue
+          </h1>
+          <p className="text-sm text-[#5B685C] dark:text-[#98A89C] leading-relaxed">
+            Your administrator account ({user.email}) is recognized, but Firebase requires email verification before saving catalog changes. Verify your email or sign in with Google to unlock full controls.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={resendVerificationEmail}
+              className="rounded-xl bg-[#174E38] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#113C2B]"
+            >
+              Resend Verification
+            </button>
+            <button
+              type="button"
+              onClick={refreshUserAuth}
+              className="rounded-xl border border-[#174E38] px-4 py-2.5 text-sm font-medium text-[#174E38] dark:text-[#86C493]"
+            >
+              Refresh Status
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!hasAdminAccess) {
     return (
       <div className="mx-auto max-w-lg px-4 py-20 pb-28">
         <div className="rounded-3xl border border-rose-200 dark:border-rose-900 bg-white dark:bg-[#161E19] p-8 text-center space-y-4">

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { POPULAR_SEARCHES } from '../data/catalog';
-import { fetchJson } from '../lib/apiClient';
+import { runSmartSearch, runCameraSearch } from '../lib/apiClient';
 
 interface SmartSearchBarProps {
   compact?: boolean;
@@ -120,29 +120,18 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
 
     setLoading(true);
     try {
-      const data = await fetchJson<{
-        intent?: 'shopping' | 'gardening_advice' | 'hybrid';
-        assistantMessage?: string;
-        gardeningTip?: string;
-        matchedProductIds?: string[];
-        suggestedCategory?: string;
-        maxPriceDetected?: number;
-        suggestedFollowUps?: string[];
-      }>('/api/ai/smart-search', {
-        method: 'POST',
-        body: JSON.stringify({
-          query: text,
-          catalog: products.map((p) => ({
-            id: p.id,
-            name: p.name,
-            category: p.category,
-            subCategory: p.subCategory,
-            price: p.price,
-            tags: p.tags,
-            scientificName: p.plantInfo?.scientificName,
-          })),
-        }),
-      }, 35000);
+      const data = await runSmartSearch(
+        text,
+        products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          subCategory: p.subCategory,
+          price: p.price,
+          tags: p.tags,
+          scientificName: p.plantInfo?.scientificName,
+        }))
+      );
 
       setSearchResult({
         query: text,
@@ -157,6 +146,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
       });
       navigate('search');
     } catch (err) {
+      console.error('[PLANTIFY SmartSearch Error]', err);
       showToast(err instanceof Error ? err.message : 'Switched to standard search', 'info');
       runLocalSearch(text, forceMode === 'voice' ? 'voice' : 'text');
     } finally {
@@ -224,25 +214,17 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
       setLoading(true);
       setOpen(false);
       try {
-        const data = await fetchJson<{
-          identifiedItem?: string;
-          confidenceScore?: number;
-          summary?: string;
-          matchedProductIds?: string[];
-        }>('/api/ai/camera-search', {
-          method: 'POST',
-          body: JSON.stringify({
-            imageBase64: dataUrl,
-            mimeType: file.type || 'image/jpeg',
-            catalog: products.map((p) => ({
-              id: p.id,
-              name: p.name,
-              category: p.category,
-              subCategory: p.subCategory,
-              price: p.price,
-            })),
-          }),
-        }, 45000);
+        const data = await runCameraSearch({
+          imageBase64: dataUrl,
+          mimeType: file.type || 'image/jpeg',
+          catalog: products.map((p) => ({
+            id: p.id,
+            name: p.name,
+            category: p.category,
+            subCategory: p.subCategory,
+            price: p.price,
+          })),
+        });
 
         setSearchResult({
           query: `Visual match: ${data.identifiedItem || 'Uploaded plant'}`,
@@ -256,6 +238,7 @@ export const SmartSearchBar: React.FC<SmartSearchBarProps> = ({ compact = false 
         });
         navigate('search');
       } catch (err) {
+        console.error('[PLANTIFY CameraSearch Error]', err);
         showToast(err instanceof Error ? err.message : 'Unable to run camera search.', 'error');
       } finally {
         setLoading(false);

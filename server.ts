@@ -581,7 +581,9 @@ app.post('/api/ai/plant-doctor', async (req, res) => {
     );
 
     const result = parseAiJson(interaction.output_text);
-    result.confidenceScore = Math.max(0, Math.min(100, Math.round(Number(result.confidenceScore) || 0)));
+    const rawScore = Number(result.confidenceScore) || 0;
+    const scaledScore = rawScore > 0 && rawScore <= 1 ? rawScore * 100 : rawScore;
+    result.confidenceScore = Math.max(0, Math.min(100, Math.round(scaledScore)));
     result.matchedProductIds = Array.isArray(result.matchedProductIds)
       ? result.matchedProductIds.filter((id: string) => validIds.has(id)).slice(0, 6)
       : [];

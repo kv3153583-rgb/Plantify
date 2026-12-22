@@ -816,22 +816,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const token = await auth.currentUser.getIdToken(true);
       const safeId = sanitizeId(item.id);
-      const valData = await fetchJson<{ sanitized: Record<string, unknown> }>(
-        '/api/admin/validate-product',
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            action: 'save',
-            ...item,
-            id: safeId,
-            imageUrl: item.imageUrl ?? '',
-          }),
-        },
-        20000
-      );
+      let clean: Record<string, unknown> | null = null;
+      try {
+        const valData = await fetchJson<{ sanitized: Record<string, unknown> }>(
+          '/api/admin/validate-product',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              action: 'save',
+              ...item,
+              id: safeId,
+              imageUrl: item.imageUrl ?? '',
+            }),
+          },
+          20000
+        );
+        clean = valData.sanitized as Record<string, unknown>;
+      } catch (err) {
+        const fe = err as { status?: number; code?: string };
+        const isStaticMissing =
+          fe.status === 0 ||
+          fe.status === 404 ||
+          fe.status === 405 ||
+          fe.code === 'EMPTY_RESPONSE' ||
+          fe.code === 'INVALID_JSON' ||
+          fe.code === 'NETWORK_ERROR';
+        if (!isStaticMissing) {
+          throw err;
+        }
+        console.warn('[PLANTIFY Admin] Validation endpoint unavailable, validating locally (enforced by Firestore rules).', err);
+        clean = {
+          name: item.name.trim().slice(0, 140),
+          brand: (item.brand || 'Plantify Nursery').trim().slice(0, 80),
+          category: item.category,
+          subCategory: (item.subCategory || 'General').trim().slice(0, 80),
+          description: (item.description || `${item.name} curated by Plantify.`).trim().slice(0, 2000),
+          price: Math.max(1, Math.round(Number(item.price))),
+          originalPrice: Math.max(Math.round(Number(item.price)), Math.round(Number(item.originalPrice ?? item.price))),
+          stockCount: Math.max(0, Math.round(Number(item.stockCount ?? 0))),
+          inStock: Boolean(item.inStock) && Math.round(Number(item.stockCount ?? 0)) > 0,
+          imageUrl: typeof item.imageUrl === 'string' ? item.imageUrl.trim() : '',
+          visualKey: (item.visualKey || 'monstera').trim().slice(0, 60),
+          isLivePlant: Boolean(item.isLivePlant),
+          deliveryDays: Math.max(1, Math.min(30, Math.round(Number(item.deliveryDays ?? 4)))),
+          tags: Array.isArray(item.tags) ? item.tags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean).slice(0, 15) : [],
+          sections: Array.isArray(item.sections) ? item.sections.map((s) => String(s).trim().slice(0, 40)).filter(Boolean).slice(0, 10) : ['recommended'],
+          ...(item.plantInfo ? { plantInfo: item.plantInfo } : {}),
+        };
+      }
 
-      const clean = valData.sanitized as Record<string, unknown>;
       const seedExists = PRODUCTS.some((p) => p.id === safeId);
       const payload: Record<string, unknown> = {
         id: safeId,
@@ -878,15 +912,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const token = await auth.currentUser.getIdToken(true);
       const safeId = sanitizeId(productId);
-      await fetchJson(
-        '/api/admin/validate-product',
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ action: 'delete', id: safeId }),
-        },
-        15000
-      );
+      try {
+        await fetchJson(
+          '/api/admin/validate-product',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ action: 'delete', id: safeId }),
+          },
+          15000
+        );
+      } catch (err) {
+        const fe = err as { status?: number; code?: string };
+        const isStaticMissing =
+          fe.status === 0 ||
+          fe.status === 404 ||
+          fe.status === 405 ||
+          fe.code === 'EMPTY_RESPONSE' ||
+          fe.code === 'INVALID_JSON' ||
+          fe.code === 'NETWORK_ERROR';
+        if (!isStaticMissing) {
+          throw err;
+        }
+      }
 
       const seed = PRODUCTS.find((p) => p.id === safeId);
       try {
@@ -928,15 +976,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const token = await auth.currentUser.getIdToken(true);
       const safeId = sanitizeId(productId);
-      await fetchJson(
-        '/api/admin/validate-product',
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ action: 'reset', id: safeId }),
-        },
-        15000
-      );
+      try {
+        await fetchJson(
+          '/api/admin/validate-product',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ action: 'reset', id: safeId }),
+          },
+          15000
+        );
+      } catch (err) {
+        const fe = err as { status?: number; code?: string };
+        const isStaticMissing =
+          fe.status === 0 ||
+          fe.status === 404 ||
+          fe.status === 405 ||
+          fe.code === 'EMPTY_RESPONSE' ||
+          fe.code === 'INVALID_JSON' ||
+          fe.code === 'NETWORK_ERROR';
+        if (!isStaticMissing) {
+          throw err;
+        }
+      }
       try {
         await deleteDoc(doc(db, 'catalogProducts', safeId));
       } catch (err) {

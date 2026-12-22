@@ -10,6 +10,8 @@ export interface CatalogSummaryItem {
   subCategory: string;
   price: number;
   inStock?: boolean;
+  tags?: string[];
+  scientificName?: string;
 }
 
 export interface ChatTurnPayload {
@@ -27,6 +29,32 @@ export interface PlantChatResult {
   suggestedFollowUps: string[];
 }
 
+export interface SmartSearchResult {
+  intent: 'shopping' | 'gardening_advice' | 'hybrid';
+  assistantMessage: string;
+  gardeningTip: string;
+  matchedProductIds: string[];
+  suggestedCategory: string;
+  maxPriceDetected: number;
+  suggestedFollowUps: string[];
+}
+
+export interface CameraSearchResult {
+  identifiedItem: string;
+  confidenceScore: number;
+  summary: string;
+  matchedProductIds: string[];
+}
+
+export interface CareAdviceResult {
+  summary: string;
+  wateringTip: string;
+  lightTip: string;
+  fertilizerTip: string;
+  watchOutFor: string;
+  recommendedWateringDays: number;
+}
+
 export interface FetchJsonError extends Error {
   status?: number;
   code?: string;
@@ -39,12 +67,16 @@ function makeError(message: string, status?: number, code?: string): FetchJsonEr
   return err;
 }
 
-function toUserFriendlyAiError(err: unknown, fallback = 'Sorry, our plant assistant ran into an unexpected problem. Please try again.'): string {
+function logAndFormatAiError(
+  context: string,
+  err: unknown,
+  fallback = 'Sorry, our plant assistant ran into an unexpected problem. Please try again.'
+): string {
+  console.error(`[PLANTIFY ${context}]`, err);
   const raw = ((err as { message?: string })?.message || String(err || '')).trim();
   if (!raw) return fallback;
   const lower = raw.toLowerCase();
 
-  // Pass through friendly client-side validation messages that contain no JSON/model IDs
   const looksTechnical =
     /[{}]/.test(raw) ||
     /models\/gemini|gemini-\d|http\s+\d{3}|status\s*\d{3}|syntaxerror|typeerror|referenceerror|err_/i.test(raw) ||
@@ -58,7 +90,7 @@ function toUserFriendlyAiError(err: unknown, fallback = 'Sorry, our plant assist
     lower.includes('config_missing') ||
     lower.includes('config_invalid')
   ) {
-    return 'The plant assistant is temporarily unavailable due to a configuration issue. Please try again later.';
+    return 'The plant assistant is temporarily unavailable due to a configuration issue. Please check the browser console for details.';
   }
   if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota') || lower.includes('rate limit')) {
     return 'Our plant assistant is busy right now. Please wait a moment and try again.';
@@ -108,7 +140,9 @@ function getGeminiClient(): GoogleGenAI {
       : undefined;
   const apiKey = (import.meta.env.VITE_GEMINI_API_KEY || procEnv?.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error('The plant assistant is temporarily unavailable due to a configuration issue. Please try again later.');
+    const err = new Error('Missing Gemini API key (VITE_GEMINI_API_KEY).');
+    console.error('[PLANTIFY Gemini Config]', err.message);
+    throw err;
   }
   return new GoogleGenAI({ apiKey });
 }
@@ -143,6 +177,30 @@ function parseAiJson(raw: string | undefined | null): Record<string, unknown> {
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
+function detectMimeFromBase64Header(cleanB64: string): string | null {
+  try {
+    const bin = atob(cleanB64.slice(0, 24));
+    if (bin.length < 12) return null;
+    const b0 = bin.charCodeAt(0);
+    const b1 = bin.charCodeAt(1);
+    const b2 = bin.charCodeAt(2);
+    const b3 = bin.charCodeAt(3);
+    if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return 'image/jpeg';
+    if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return 'image/png';
+    if (b0 === 0x47 && b1 === 0x49 && b2 === 0x46 && b3 === 0x38) return 'image/gif';
+    if (
+      b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46 &&
+      bin.charCodeAt(8) === 0x57 && bin.charCodeAt(9) === 0x45 &&
+      bin.charCodeAt(10) === 0x42 && bin.charCodeAt(11) === 0x50
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function parseDataUrlImage(
   base64OrDataUrl: string,
   declaredMime?: string
@@ -160,9 +218,6 @@ function parseDataUrlImage(
   }
 
   if (mimeRaw === 'image/jpg') mimeRaw = 'image/jpeg';
-  if (!ALLOWED_IMAGE_MIMES.has(mimeRaw)) {
-    throw new Error(`Unsupported image format: ${mimeRaw}. Please use JPEG, PNG, WebP, or GIF.`);
-  }
 
   const cleanB64 = base64Part.replace(/\s+/g, '');
   if (cleanB64.length < 32 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64) || cleanB64.length % 4 === 1) {
@@ -174,12 +229,17 @@ function parseDataUrlImage(
     throw new Error('Image is too large. Please upload a photograph smaller than 4 MB.');
   }
 
-  return { mimeType: mimeRaw, data: cleanB64 };
+  const detectedMime = detectMimeFromBase64Header(cleanB64);
+  const finalMime = detectedMime || (ALLOWED_IMAGE_MIMES.has(mimeRaw) ? mimeRaw : null);
+  if (!finalMime) {
+    throw new Error('Unsupported image format. Please upload a clear JPEG, PNG, WebP, or GIF photograph.');
+  }
+
+  return { mimeType: finalMime, data: cleanB64 };
 }
 
 /**
- * Direct client-side conversational plant AI using @google/genai.
- * Throws raw err.message on failure without masking errors.
+ * Direct client-side conversational plant AI using @google/genai (gemini-3.5-flash-lite).
  */
 export async function sendPlantChat(
   messages: ChatTurnPayload[],
@@ -313,13 +373,12 @@ export async function sendPlantChat(
         : [],
     };
   } catch (err) {
-    throw new Error(toUserFriendlyAiError(err));
+    throw new Error(logAndFormatAiError('sendPlantChat', err));
   }
 }
 
 /**
- * Direct client-side plant photo diagnosis using @google/genai.
- * Throws raw err.message on failure without masking errors.
+ * Direct client-side plant photo diagnosis using @google/genai (gemini-3.5-flash-lite).
  */
 export async function diagnosePlantImage(params: {
   imageBase64: string;
@@ -417,14 +476,208 @@ export async function diagnosePlantImage(params: {
     };
   } catch (err) {
     throw new Error(
-      toUserFriendlyAiError(err, 'Unable to analyze this plant photo right now. Please try again.')
+      logAndFormatAiError('diagnosePlantImage', err, 'Unable to analyze this plant photo right now. Please try again.')
     );
   }
 }
 
 /**
- * Safe JSON fetch helper retained for other marketplace endpoints.
- * Throws raw error messages and HTTP status details without generic replacement text.
+ * Direct client-side smart conversational search using @google/genai (gemini-3.5-flash-lite).
+ */
+export async function runSmartSearch(
+  userQuery: string,
+  catalog: CatalogSummaryItem[]
+): Promise<SmartSearchResult> {
+  if (!userQuery || userQuery.trim().length < 2) {
+    throw new Error('Please enter a search query or question.');
+  }
+  try {
+    const validIds = new Set(catalog.map((c) => c.id));
+    const catalogSnippet = catalog
+      .map(
+        (c) =>
+          `${c.id} | ${c.name} | ${c.category}/${c.subCategory} | ₹${c.price} | tags:${(c.tags || []).join(',')}`
+      )
+      .join('\n');
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      system_instruction:
+        'You are the Plantify Smart Search engine. Distinguish clearly whether the user prompt is a "shopping" request (finding products to buy), a "gardening_advice" question (care, sunlight, pests, watering), or "hybrid" (both). Match relevant product IDs strictly from the supplied catalog (respecting price limits like "under ₹500" carefully!). Keep assistantMessage friendly, practical, concise (2-4 sentences).',
+      input: `User query: "${userQuery.trim()}"\n\nPlantify Catalog:\n${catalogSnippet}`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            intent: { type: 'string', enum: ['shopping', 'gardening_advice', 'hybrid'] },
+            assistantMessage: { type: 'string' },
+            gardeningTip: { type: 'string' },
+            matchedProductIds: { type: 'array', items: { type: 'string' } },
+            suggestedCategory: { type: 'string' },
+            maxPriceDetected: { type: 'number' },
+            suggestedFollowUps: { type: 'array', items: { type: 'string' } },
+          },
+          required: [
+            'intent',
+            'assistantMessage',
+            'gardeningTip',
+            'matchedProductIds',
+            'suggestedCategory',
+            'maxPriceDetected',
+            'suggestedFollowUps',
+          ],
+        },
+      },
+      store: false,
+    });
+
+    const result = parseAiJson(interaction.output_text);
+    const intent =
+      result.intent === 'gardening_advice' || result.intent === 'hybrid'
+        ? result.intent
+        : 'shopping';
+    return {
+      intent,
+      assistantMessage: typeof result.assistantMessage === 'string' ? result.assistantMessage : '',
+      gardeningTip: typeof result.gardeningTip === 'string' ? result.gardeningTip : '',
+      matchedProductIds: Array.isArray(result.matchedProductIds)
+        ? result.matchedProductIds.filter((id): id is string => typeof id === 'string' && validIds.has(id)).slice(0, 12)
+        : [],
+      suggestedCategory: typeof result.suggestedCategory === 'string' ? result.suggestedCategory : '',
+      maxPriceDetected: Number(result.maxPriceDetected) || 0,
+      suggestedFollowUps: Array.isArray(result.suggestedFollowUps)
+        ? result.suggestedFollowUps.filter((s): s is string => typeof s === 'string').slice(0, 4)
+        : [],
+    };
+  } catch (err) {
+    throw new Error(
+      logAndFormatAiError('runSmartSearch', err, 'AI search could not complete this request. Please try again.')
+    );
+  }
+}
+
+/**
+ * Direct client-side visual camera search using @google/genai (gemini-3.5-flash-lite).
+ */
+export async function runCameraSearch(params: {
+  imageBase64: string;
+  mimeType: string;
+  catalog: CatalogSummaryItem[];
+}): Promise<CameraSearchResult> {
+  try {
+    const parsed = parseDataUrlImage(params.imageBase64, params.mimeType);
+    const validIds = new Set(params.catalog.map((c) => c.id));
+    const catalogSnippet = params.catalog
+      .map((c) => `${c.id} | ${c.name} | ${c.category}/${c.subCategory} | ₹${c.price}`)
+      .join('\n');
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      system_instruction:
+        'You are Plantify Visual Search. Identify the plant, pot, seed packet, or gardening tool shown in the photograph and return closely matching product IDs from the Plantify catalog ONLY. Return confidenceScore as an integer between 0 and 100.',
+      input: [
+        { type: 'image', mime_type: parsed.mimeType, data: parsed.data },
+        {
+          type: 'text',
+          text: `Identify what is in this photo and match similar items from the catalog:\n${catalogSnippet}`,
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            identifiedItem: { type: 'string' },
+            confidenceScore: { type: 'number' },
+            summary: { type: 'string' },
+            matchedProductIds: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['identifiedItem', 'confidenceScore', 'summary', 'matchedProductIds'],
+        },
+      },
+      store: false,
+    });
+
+    const raw = parseAiJson(interaction.output_text);
+    const rawScore = Number(raw.confidenceScore) || 0;
+    const scaledScore = rawScore > 0 && rawScore <= 1 ? rawScore * 100 : rawScore;
+    return {
+      identifiedItem: typeof raw.identifiedItem === 'string' ? raw.identifiedItem : 'Uploaded item',
+      confidenceScore: Math.max(0, Math.min(100, Math.round(scaledScore))),
+      summary: typeof raw.summary === 'string' ? raw.summary : '',
+      matchedProductIds: Array.isArray(raw.matchedProductIds)
+        ? raw.matchedProductIds.filter((id): id is string => typeof id === 'string' && validIds.has(id)).slice(0, 10)
+        : [],
+    };
+  } catch (err) {
+    throw new Error(
+      logAndFormatAiError('runCameraSearch', err, 'Camera search could not analyze this image. Please try again.')
+    );
+  }
+}
+
+/**
+ * Direct client-side personalized plant care advice using @google/genai (gemini-3.5-flash-lite).
+ */
+export async function fetchPlantCareAdvice(params: {
+  nickname?: string;
+  species: string;
+  location?: string;
+  wateringIntervalDays?: number;
+  notes?: string;
+}): Promise<CareAdviceResult> {
+  if (!params.species) {
+    throw new Error('Plant species is required.');
+  }
+  try {
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      system_instruction:
+        'You are a friendly botanist providing concise, practical care instructions for a home plant owner. Give specific watering, light, soil/fertilizer, and seasonal tips.',
+      input: `Plant: ${params.nickname || params.species} (${params.species})\nSpot: ${params.location || 'Indoor'}\nCurrent watering schedule: every ${params.wateringIntervalDays || 7} days\nOwner notes: ${params.notes || 'None'}`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            wateringTip: { type: 'string' },
+            lightTip: { type: 'string' },
+            fertilizerTip: { type: 'string' },
+            watchOutFor: { type: 'string' },
+            recommendedWateringDays: { type: 'integer' },
+          },
+          required: ['summary', 'wateringTip', 'lightTip', 'fertilizerTip', 'watchOutFor', 'recommendedWateringDays'],
+        },
+      },
+      store: false,
+    });
+
+    const raw = parseAiJson(interaction.output_text);
+    return {
+      summary: typeof raw.summary === 'string' ? raw.summary : '',
+      wateringTip: typeof raw.wateringTip === 'string' ? raw.wateringTip : '',
+      lightTip: typeof raw.lightTip === 'string' ? raw.lightTip : '',
+      fertilizerTip: typeof raw.fertilizerTip === 'string' ? raw.fertilizerTip : '',
+      watchOutFor: typeof raw.watchOutFor === 'string' ? raw.watchOutFor : '',
+      recommendedWateringDays: Math.max(1, Math.round(Number(raw.recommendedWateringDays) || params.wateringIntervalDays || 7)),
+    };
+  } catch (err) {
+    throw new Error(
+      logAndFormatAiError('fetchPlantCareAdvice', err, 'Unable to generate personalized care advice right now.')
+    );
+  }
+}
+
+/**
+ * Safe JSON fetch helper for non-AI backend endpoints (e.g. admin verification).
  */
 export async function fetchJson<T = Record<string, unknown>>(
   url: string,
@@ -453,7 +706,11 @@ export async function fetchJson<T = Record<string, unknown>>(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw makeError('The request took too long to respond. Please check your connection and try again.', 504, 'TIMEOUT');
     }
-    throw makeError(toUserFriendlyAiError(err), 0, 'NETWORK_ERROR');
+    throw makeError(
+      logAndFormatAiError('fetchJson', err, 'Unable to reach the server right now. Please try again.'),
+      0,
+      'NETWORK_ERROR'
+    );
   } finally {
     window.clearTimeout(timer);
   }
@@ -462,15 +719,19 @@ export async function fetchJson<T = Record<string, unknown>>(
   try {
     rawText = await resp.text();
   } catch (err) {
-    throw makeError(toUserFriendlyAiError(err), resp.status, 'READ_ERROR');
+    throw makeError(
+      logAndFormatAiError('fetchJson.read', err, 'Unable to read the server response. Please try again.'),
+      resp.status,
+      'READ_ERROR'
+    );
   }
 
   const trimmed = rawText.trim();
   if (!trimmed) {
     throw makeError(
       resp.ok
-        ? 'The service returned an empty response. Please try again.'
-        : 'Our plant assistant is temporarily unavailable. Please try again in a moment.',
+        ? 'The server returned an empty response. Please try again.'
+        : `Server endpoint unavailable (status ${resp.status}).`,
       resp.status,
       'EMPTY_RESPONSE'
     );
@@ -481,7 +742,7 @@ export async function fetchJson<T = Record<string, unknown>>(
     parsed = JSON.parse(trimmed);
   } catch {
     throw makeError(
-      'The service returned an unexpected response. Please try again.',
+      'The server returned an unexpected response. Please try again.',
       resp.status,
       'INVALID_JSON'
     );
@@ -489,7 +750,7 @@ export async function fetchJson<T = Record<string, unknown>>(
 
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw makeError(
-      'The service returned an unexpected response. Please try again.',
+      'The server returned an unexpected response. Please try again.',
       resp.status,
       'BAD_RESPONSE'
     );
@@ -504,7 +765,11 @@ export async function fetchJson<T = Record<string, unknown>>(
       (typeof record.details === 'string' && record.details.trim()) ||
       `HTTP ${resp.status}`;
     const serverCode = typeof record.code === 'string' ? record.code : undefined;
-    throw makeError(toUserFriendlyAiError(rawServerMsg), resp.status, serverCode);
+    throw makeError(
+      logAndFormatAiError(`fetchJson ${url}`, rawServerMsg, 'Unable to complete this request. Please try again.'),
+      resp.status,
+      serverCode
+    );
   }
 
   return parsed as T;

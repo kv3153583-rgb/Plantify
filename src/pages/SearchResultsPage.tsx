@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Sparkles, Camera, Mic, Search, ArrowLeft, Loader2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { ProductCard } from '../components/ProductCard';
-import { fetchJson } from '../lib/apiClient';
+import { runSmartSearch } from '../lib/apiClient';
 
 export const SearchResultsPage: React.FC = () => {
   const { searchResult, setSearchResult, products, navigate, addRecentSearch, showToast } = useApp();
@@ -25,28 +25,17 @@ export const SearchResultsPage: React.FC = () => {
     setLoadingFollowUp(true);
     addRecentSearch(question);
     try {
-      const data = await fetchJson<{
-        intent?: 'shopping' | 'gardening_advice' | 'hybrid';
-        assistantMessage?: string;
-        gardeningTip?: string;
-        matchedProductIds?: string[];
-        suggestedCategory?: string;
-        maxPriceDetected?: number;
-        suggestedFollowUps?: string[];
-      }>('/api/ai/smart-search', {
-        method: 'POST',
-        body: JSON.stringify({
-          query: question,
-          catalog: products.map((p) => ({
-            id: p.id,
-            name: p.name,
-            category: p.category,
-            subCategory: p.subCategory,
-            price: p.price,
-            tags: p.tags,
-          })),
-        }),
-      }, 35000);
+      const data = await runSmartSearch(
+        question,
+        products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          subCategory: p.subCategory,
+          price: p.price,
+          tags: p.tags,
+        }))
+      );
       setSearchResult({
         query: question,
         mode: 'ai',
@@ -59,6 +48,7 @@ export const SearchResultsPage: React.FC = () => {
         suggestedFollowUps: data.suggestedFollowUps || [],
       });
     } catch (err) {
+      console.error('[PLANTIFY SearchFollowUp Error]', err);
       showToast(err instanceof Error ? err.message : 'Unable to ask follow-up question', 'error');
     } finally {
       setLoadingFollowUp(false);

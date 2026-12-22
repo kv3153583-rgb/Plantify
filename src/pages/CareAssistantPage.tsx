@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { CarePlant } from '../types';
-import { fetchJson } from '../lib/apiClient';
+import { fetchPlantCareAdvice } from '../lib/apiClient';
 
 function daysBetween(fromIsoDate: string, toDate = new Date()): number {
   const from = new Date(`${fromIsoDate}T00:00:00`);
@@ -155,25 +155,16 @@ export const CareAssistantPage: React.FC = () => {
     setAdvicePlantId(plant.id);
     setAdviceLoading(true);
     try {
-      const data = await fetchJson<{
-        summary: string;
-        wateringTip: string;
-        lightTip: string;
-        fertilizerTip: string;
-        watchOutFor: string;
-        recommendedWateringDays: number;
-      }>('/api/ai/care-advice', {
-        method: 'POST',
-        body: JSON.stringify({
-          nickname: plant.nickname,
-          species: plant.species,
-          location: plant.location,
-          wateringIntervalDays: plant.wateringIntervalDays,
-          notes: plant.notes,
-        }),
-      }, 35000);
+      const data = await fetchPlantCareAdvice({
+        nickname: plant.nickname,
+        species: plant.species,
+        location: plant.location,
+        wateringIntervalDays: plant.wateringIntervalDays,
+        notes: plant.notes,
+      });
       setAdviceMap((prev) => ({ ...prev, [plant.id]: data }));
     } catch (err) {
+      console.error('[PLANTIFY CareAdvice Error]', err);
       showToast(err instanceof Error ? err.message : 'Unable to fetch care instructions.', 'error');
     } finally {
       setAdviceLoading(false);
